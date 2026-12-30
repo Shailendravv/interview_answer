@@ -56,6 +56,13 @@ describe('WhisperServerProvider', () => {
     global.fetch = mocks.fetch
   })
 
+  it('runs in the model folder, because whisper.cpp crashes on a path with accents', async () => {
+    await makeProvider().start()
+    const [, args, options] = mocks.spawn.mock.calls[0]
+    expect(args.slice(0, 2)).toEqual(['-m', 'ggml-small.en.bin'])
+    expect(options.cwd).toBe('/models')
+  })
+
   it('emits interim transcripts (isFinal=false) at the byte threshold', async () => {
     const provider = makeProvider()
     const events: { text: string; isFinal: boolean }[] = []
@@ -485,6 +492,23 @@ describe('transcript logging', () => {
       log.mockRestore()
       vi.unstubAllEnvs()
     }
+  })
+})
+
+describe('Vulkan build without a graphics driver', () => {
+  it('fails to start, so that the CPU engine takes over', async () => {
+    mocks.spawn.mockReset()
+    mocks.spawn.mockImplementation(() => {
+      const probe = new FakeProcess()
+      setTimeout(() => {
+        probe.stderr.emit('data', Buffer.from('error: failed to initialize whisper context'))
+        probe.emit('exit', 3)
+      }, 0)
+      return probe
+    })
+    const provider = new WhisperServerProvider({ modelPath: '/models/m.bin', binaryPath: 'whisper-server', selfTest: true, preferDiscreteGpu: true })
+    await expect(provider.start()).rejects.toThrow('no graphics card')
+    expect(mocks.spawn).toHaveBeenCalledTimes(1)
   })
 })
 

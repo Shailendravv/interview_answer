@@ -34,6 +34,22 @@ win:
   target:
     - nsis
     - portable
+  # Every program file must be signed for Smart App Control. These are the ones
+  # their makers did not sign, besides our .exe files.
+  signExts:
+    - .node
+    - Release\whisper.dll
+    - Release\ggml.dll
+    - Release\ggml-base.dll
+    - Release\ggml-cpu.dll
+    - Release\ggml-vulkan.dll
+    - dxcompiler.dll
+    - electron_wer.dll
+    - ffmpeg.dll
+    - vk_swiftshader.dll
+    - vulkan-1.dll
+    - "!ollama.exe"
+    - "!llama-server.exe"
   extraResources:
     # Ollama, so nothing has to be installed first (scripts/fetch-ollama.mjs).
     # The answer model (2.2 GB) exceeds what an NSIS installer can hold; the
@@ -45,26 +61,20 @@ win:
     - from: vendor/ollama/lib/ollama/vulkan
       to: ollama/lib/ollama
       filter: [msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll]
-    - from: ../whisper.cpp/build/bin/Release/whisper-cli.exe
-      to: whisper.cpp/build/bin/Release/whisper-cli.exe
-    - from: ../whisper.cpp/build/bin/Release/whisper-server.exe
-      to: whisper.cpp/build/bin/Release/whisper-server.exe
-    - from: ../whisper.cpp/build/bin/Release/whisper.dll
-      to: whisper.cpp/build/bin/Release/whisper.dll
-    - from: ../whisper.cpp/build/bin/Release/ggml.dll
-      to: whisper.cpp/build/bin/Release/ggml.dll
-    - from: ../whisper.cpp/build/bin/Release/ggml-base.dll
-      to: whisper.cpp/build/bin/Release/ggml-base.dll
-    - from: ../whisper.cpp/build/bin/Release/ggml-cpu.dll
-      to: whisper.cpp/build/bin/Release/ggml-cpu.dll
-    - from: ../whisper.cpp/build/bin/Release/MSVCP140.dll
-      to: whisper.cpp/build/bin/Release/MSVCP140.dll
-    - from: ../whisper.cpp/build/bin/Release/VCRUNTIME140.dll
-      to: whisper.cpp/build/bin/Release/VCRUNTIME140.dll
-    - from: ../whisper.cpp/build/bin/Release/VCRUNTIME140_1.dll
-      to: whisper.cpp/build/bin/Release/VCRUNTIME140_1.dll
-    - from: ../whisper.cpp/build/bin/Release/VCOMP140.DLL
-      to: whisper.cpp/build/bin/Release/VCOMP140.DLL
+    # Folder + filter: files listed one by one are not signed.
+    - from: ../whisper.cpp/build/bin/Release
+      to: whisper.cpp/build/bin/Release
+      filter:
+        - whisper-cli.exe
+        - whisper-server.exe
+        - whisper.dll
+        - ggml.dll
+        - ggml-base.dll
+        - ggml-cpu.dll
+        - MSVCP140.dll
+        - VCRUNTIME140.dll
+        - VCRUNTIME140_1.dll
+        - VCOMP140.DLL
     # GPU build of whisper-server; the app tries it before the CPU build above.
     # It self-tests at start-up, so a machine that cannot run it falls through.
     # CUDA is not bundled: Vulkan was as fast on the same NVIDIA GPU and needs
@@ -78,6 +88,12 @@ win:
     - from: ../whisper.cpp/build/bin/Release
       to: whisper.cpp/build-vulkan/bin/Release
       filter: [MSVCP140.dll, VCRUNTIME140.dll, VCRUNTIME140_1.dll, VCOMP140.DLL]
+# A wizard that also downloads the answer model and tests the app.
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  include: build/installer.nsh
 # macOS: build on a Mac. No `arch` is set, so the build targets the host's
 # architecture -- the same one the whisper.cpp binaries below were compiled for.
 # Notarization runs when APPLE_API_KEY/APPLE_API_KEY_ID/APPLE_API_ISSUER (or

@@ -1,8 +1,13 @@
 import { EventEmitter } from 'events'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { dirname, join } from 'path'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn(), execFile: vi.fn() }))
 vi.mock('child_process', () => mocks)
+const port = vi.hoisted(() => ({ free: 11435 }))
+vi.mock('../src/main/freePort', () => ({ findFreePort: async () => port.free }))
 
 import { OLLAMA_MODEL, OllamaService, type SetupStatus } from '../src/main/llm/OllamaService'
 
@@ -40,6 +45,46 @@ describe('OllamaService process ownership', () => {
     } else {
       expect(kill).toHaveBeenCalledWith('SIGTERM')
     }
+  })
+
+  it.runIf(process.platform === 'win32')('starts inside a model folder with accents, which llama-server cannot open by its full path', async () => {
+    const folder = join(mkdtempSync(join(tmpdir(), 'ollama-')), 'José')
+    vi.stubEnv('OLLAMA_MODELS', folder)
+    fakeOllama(() => mocks.spawn.mock.calls.length > 0)
+    await new OllamaService().start()
+    vi.unstubAllEnvs()
+    expect(mocks.spawn.mock.calls[0][2]).toMatchObject({ cwd: folder, env: { OLLAMA_MODELS: '.' } })
+    rmSync(dirname(folder), { recursive: true })
+  })
+
+  it.runIf(process.platform === 'win32')('starts through a plain link when installed in a folder with accents', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ollama-'))
+    const exe = join(root, 'José', 'ollama', 'ollama.exe')
+    mkdirSync(dirname(exe), { recursive: true })
+    writeFileSync(exe, '')
+    vi.stubEnv('ProgramData', root)
+    vi.stubGlobal('process', Object.assign(Object.create(process), { resourcesPath: join(root, 'José') }))
+    for (let start = 0; start < 2; start++) {
+      mocks.spawn.mockClear()
+      fakeOllama(() => mocks.spawn.mock.calls.length > 0)
+      await new OllamaService().start()
+      const command = String(mocks.spawn.mock.calls[0][0])
+      expect(command).not.toContain('José')
+      expect(existsSync(command)).toBe(true)
+    }
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true })
+  })
+
+  it('moves to a free port when its own is taken', async () => {
+    port.free = 50123
+    fakeOllama(() => mocks.spawn.mock.calls.length > 0)
+    const service = new OllamaService()
+    await service.start()
+    port.free = 11435
+    expect(mocks.spawn.mock.calls[0][2].env.OLLAMA_HOST).toBe('127.0.0.1:50123')
+    expect(service.getBaseUrl()).toBe('http://127.0.0.1:50123')
   })
 
   it.runIf(process.platform === 'win32')('removes the model process a crashed Ollama leaves behind', async () => {

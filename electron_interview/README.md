@@ -8,11 +8,29 @@ An Electron-based desktop application that provides real-time AI-powered answers
 
 ## Install (Windows)
 
-Run `Interview Assistant Setup <version>.exe`. Nothing has to be installed first: the speech engine, its model and Ollama are inside. On the first start the app downloads the answer model (`granite4.2:3b`, 2.2 GB) once and shows the progress; an interrupted download goes on from the last saved 10% step.
+1. Run `Interview Assistant Setup <version>.exe`.
+2. Click **Install** and stay connected to the internet. The wizard installs the app, downloads the answer model (`granite4.2:3b`, 2.2 GB), and tests speech recognition and one answer.
+3. Click **Finish** to start the app.
 
-- Needs Windows 10/11 (64-bit), about 4 GB of free disk space and internet for the first start. A 4 GB GPU with a current driver is recommended; without one, answers are slow.
-- The setup file is not signed, so Windows SmartScreen may ask: **More info → Run anyway**.
+Nothing else has to be installed: the speech engine, its model, Ollama and their runtime files are inside. CUDA is not needed.
+
+**The PC needs** Windows 10 or 11 (64-bit), 16 GB of RAM, 5 GB of free disk space, and a graphics card with 4 GB of memory and a current driver. Without a usable card the app works, but answers are slow. No administrator rights are needed.
+
+| Problem | What to do |
+| --- | --- |
+| Windows shows "Windows protected your PC" | **More info → Run anyway**. The setup file is not signed yet. |
+| Windows blocks the file and offers no way to continue | Smart App Control is on. Only a signed setup file gets past it (see *Signing* below). |
+| The model could not be downloaded | Check the internet connection and start the app: it continues the download. |
+| The graphics card cannot be used | Install its driver from Windows Update or from NVIDIA, AMD or Intel, then restart the app. |
+| Anything else | Look at `%APPDATA%\interview-assistant\logs\install.log`; the app itself writes `main.log` next to it. |
+
+- Silent install: add `/S`. The exit code is 0 (all tests passed), 1 (something is missing) or 2 (works, but slowly).
+- To repeat the download and the tests, run `"Interview Assistant.exe" --setup`.
 - Uninstalling keeps the answer model in `%USERPROFILE%\.ollama\models`, because an installed Ollama shares that folder.
+
+### Signing
+
+Set `WIN_CSC_LINK` (path to the certificate file) and `WIN_CSC_KEY_PASSWORD` before `npm run dist`. The build then signs the setup file and every program file its maker did not sign (`signExts` in `electron-builder.yml`).
 
 The rest of this file is for development.
 

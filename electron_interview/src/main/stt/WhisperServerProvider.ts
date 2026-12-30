@@ -1,11 +1,11 @@
 import { ChildProcess, spawn } from 'child_process'
 import { mkdtempSync, writeFileSync } from 'fs'
-import { createServer, AddressInfo } from 'net'
-import { join } from 'path'
+import { basename, dirname, join } from 'path'
 import { tmpdir, cpus } from 'os'
 import { BaseSTTEngine, EngineGoneError } from '../../shared/stt/sttProvider'
 import { latencyTracer } from '../telemetry/LatencyTracer'
 import { sttDebugEnabled } from '../sttDebug'
+import { findFreePort } from '../freePort'
 
 // Host threads for the server process. With a GPU build the CPU mostly feeds
 // samples, but pinning to physical cores avoids hyperthread thrash on CPU
@@ -41,7 +41,8 @@ interface ServerConfig {
   preferDiscreteGpu?: boolean
 }
 
-const DEVICE_PROBE_TIMEOUT_MS = 5000
+// 2.6 s measured on the first run after an install; too short means the slow GPU gets picked.
+const DEVICE_PROBE_TIMEOUT_MS = 20000
 
 /**
  * Index of the first discrete GPU in ggml-vulkan's device listing
@@ -55,7 +56,9 @@ export function pickVulkanDevice(probeOutput: string): number | undefined {
   return undefined
 }
 
-const SELF_TEST_TIMEOUT_MS = 20000
+// The first run on a PC also builds the driver's shader cache.
+const SELF_TEST_TIMEOUT_MS = 60000
+const WARM_UP_TIMEOUT_MS = 20000
 
 // ~8s of 16kHz mono PCM; whisper degrades on longer chunks, so never POST more.
 const MAX_CHUNK_BYTES = 256 * 1024
@@ -75,20 +78,6 @@ const EXIT_WAIT_MS = 500
 // build on a machine without the CUDA runtime). Respawning cannot fix that,
 // so fail fast and let the engine chain fall back.
 const DLL_NOT_FOUND_EXIT_CODES = new Set([0xc0000135, -1073741515])
-
-/** `preferred` when nothing listens there, otherwise any free port. */
-function findFreePort(host: string, preferred: number): Promise<number> {
-  const tryPort = (port: number): Promise<number> =>
-    new Promise((resolve, reject) => {
-      const probe = createServer()
-      probe.once('error', reject)
-      probe.listen(port, host, () => {
-        const free = (probe.address() as AddressInfo).port
-        probe.close(() => resolve(free))
-      })
-    })
-  return tryPort(preferred).catch(() => tryPort(0))
-}
 
 interface InferenceResult {
   text?: string
@@ -187,8 +176,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
   private async probeVulkanDevice(): Promise<number | undefined> {
     const output = await new Promise<string>((resolve) => {
       let out = ''
-      const missingModel = join(this.tempDir ?? tmpdir(), 'device-probe-no-model.bin')
-      const proc = spawn(this.config.binaryPath, ['-m', missingModel], { stdio: ['ignore', 'pipe', 'pipe'] })
+      const proc = spawn(this.config.binaryPath, ['-m', 'device-probe-no-model.bin'], { stdio: ['ignore', 'pipe', 'pipe'] })
       const done = (): void => {
         clearTimeout(timer)
         resolve(out)
@@ -203,6 +191,9 @@ export class WhisperServerProvider extends BaseSTTEngine {
       proc.once('exit', done)
     })
     const devices = [...output.matchAll(/ggml_vulkan: (\d+) = ([^|]*?)\s*\|/g)].map((m) => `${m[1]}: ${m[2]}`)
+    // It got as far as the missing model without finding a GPU. It would run on
+    // the CPU under GPU time limits; the CPU engine is next in the chain.
+    if (!devices.length && /failed to initialize/.test(output)) throw new Error('no graphics card with a Vulkan driver')
     const picked = pickVulkanDevice(output)
     console.log(
       `[${this.name}] Vulkan devices: ${devices.join('; ') || 'none listed'} -> ` +
@@ -233,7 +224,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
     if (!this.config.selfTest || !this.isRunning || this.busy || this.warmUpController) return
     const controller = new AbortController()
     this.warmUpController = controller
-    const timer = setTimeout(() => controller.abort(), SELF_TEST_TIMEOUT_MS)
+    const timer = setTimeout(() => controller.abort(), WARM_UP_TIMEOUT_MS)
     try {
       await (await this.transcribeSilence(controller.signal)).body?.cancel()
     } catch {
@@ -275,7 +266,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
     if (this.stopping) return
 
     const args = [
-      '-m', this.config.modelPath,
+      '-m', basename(this.config.modelPath),
       '-t', String(SERVER_THREADS),
       '-l', this.config.language || 'en',
       '--host', this.host,
@@ -283,7 +274,10 @@ export class WhisperServerProvider extends BaseSTTEngine {
     ]
     if (this.gpuDevice !== undefined) args.push('--device', String(this.gpuDevice))
 
+    // whisper.cpp crashes on a path with letters outside ASCII ("C:\\Users\\José"),
+    // so it runs in the model's folder and only gets the file name.
     const proc = spawn(this.config.binaryPath, args, {
+      cwd: dirname(this.config.modelPath),
       stdio: ['ignore', 'pipe', 'pipe']
     })
     this.process = proc

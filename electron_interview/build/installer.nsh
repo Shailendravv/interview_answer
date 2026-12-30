@@ -1,0 +1,144 @@
+; Extends electron-builder's installer (hooks: app-builder-lib/templates/nsis).
+; Wizard: welcome -> install, download the model, test -> finish.
+!include FileFunc.nsh
+!include LogicLib.nsh
+!include TextFunc.nsh
+!include WinVer.nsh
+!include getProcessInfo.nsh
+Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
+
+; For a user name with accents the app starts Ollama through a link here
+; (asciiLinkTo in OllamaService.ts). The standard check only stops processes
+; whose path is below the app's own folder. (Get-Process shows no paths of
+; 64-bit processes to the 32-bit PowerShell an installer gets.)
+!macro customCheckAppRunning
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+  nsExec::Exec `"$PowerShellPath" -NoProfile -C "Get-CimInstance -ClassName Win32_Process | ? { $$_.Path -like ($$env:ProgramData + '\interview-assistant-ollama-*') } | % { Stop-Process -Force -Id $$_.ProcessId }"`
+  Pop $0
+!macroend
+
+!macro customUnInstall
+  ; Deletes the link itself, never what it points to.
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -C "Get-ChildItem ($$env:ProgramData + '\interview-assistant-ollama-*') | ? { $$_.LinkType -eq 'Junction' } | % { [IO.Directory]::Delete($$_.FullName) }"`
+  Pop $0
+!macroend
+
+!ifndef BUILD_UNINSTALLER
+
+!define MODEL_MANIFEST "$PROFILE\.ollama\models\manifests\registry.ollama.ai\library\granite4.2\3b"
+
+!macro customWelcomePage
+  !define MUI_WELCOMEPAGE_TEXT "This installs Interview Assistant and everything it needs, for your Windows user only.$\r$\n$\r$\nThe answer model (2.2 GB) is downloaded during the installation, so please stay connected to the internet. This can take from a few minutes to an hour, depending on your connection.$\r$\n$\r$\nAt the end, speech recognition and answers are tested on this PC.$\r$\n$\r$\nClick Install to start."
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW welcomeShow
+  !insertmacro MUI_PAGE_WELCOME
+!macroend
+
+; No choice between users: "all users" needs an administrator, whose own
+; folder would then get the model.
+!macro customInstallMode
+  StrCpy $isForceCurrentInstall "1"
+!macroend
+
+!macro customInit
+  ${IfNot} ${AtLeastWin10}
+    MessageBox MB_OK|MB_ICONSTOP "Interview Assistant needs Windows 10 or 11." /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  StrCpy $R0 5
+  ${If} ${FileExists} "${MODEL_MANIFEST}"
+    StrCpy $R0 2
+  ${EndIf}
+  StrCpy $R1 $PROFILE 3
+  ${DriveSpace} "$R1" "/D=F /S=G" $R2
+  ${If} $R2 < $R0
+    MessageBox MB_OK|MB_ICONSTOP "Interview Assistant needs $R0 GB of free space on drive $R1, but only $R2 GB is free. Free some space and run the setup again." /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+!macroend
+
+!macro customHeader
+  Var setupStatus
+  Var setupProcess
+  Var setupLog
+
+  Function welcomeShow
+    ; The page after this one is skipped, so this button starts the installation.
+    GetDlgItem $0 $HWNDPARENT 1
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:&Install"
+  FunctionEnd
+
+  ; Reads what setup mode writes: percent ($R3), text ($R4) and its log file.
+  Function readSetupStatus
+    StrCpy $R4 ""
+    ClearErrors
+    FileOpen $R5 $setupStatus r
+    ${IfNot} ${Errors}
+      FileReadUTF16LE $R5 $R3
+      FileReadUTF16LE $R5 $R4
+      FileReadUTF16LE $R5 $setupLog
+      FileClose $R5
+      ${TrimNewLines} $R3 $R3
+      ${TrimNewLines} $R4 $R4
+      ${TrimNewLines} $setupLog $setupLog
+    ${EndIf}
+    ClearErrors
+  FunctionEnd
+
+  ; A function, because NSIS moves the progress bar itself while it runs a section.
+  Function runAppSetup
+    StrCpy $setupStatus "$PLUGINSDIR\setup-status.txt"
+    SetDetailsPrint textonly
+    DetailPrint "Preparing Interview Assistant..."
+    FindWindow $R6 "#32770" "" $HWNDPARENT
+    GetDlgItem $R6 $R6 1004
+    SendMessage $R6 0x402 0 0 ; PBM_SETPOS: restart the bar for the download
+
+    ${StdUtils.ExecShellWaitEx} $R0 $setupProcess "$appExe" "open" '--setup "--setup-status=$setupStatus"'
+    StrCpy $R1 1
+    ${If} $R0 == "ok"
+      StrCpy $setupProcess $setupProcess "" 6 ; "hProc:0000ABCD"
+      StrCpy $setupProcess "0x$setupProcess"
+      ${Do}
+        System::Call 'kernel32::WaitForSingleObject(p $setupProcess, i 500) i .R0'
+        StrCpy $R7 $R3
+        StrCpy $R8 $R4
+        Call readSetupStatus
+        ${If} $R4 != ""
+        ${AndIf} $R4 != $R8
+          DetailPrint "$R4"
+          ${If} $R3 != ""
+            IntOp $R7 $R3 * 300 ; the bar runs to 30000
+            SendMessage $R6 0x402 $R7 0
+          ${EndIf}
+        ${EndIf}
+      ${LoopWhile} $R0 = 258 ; WAIT_TIMEOUT: still running
+      ${If} $R0 = 0 ; it ended; anything else means the wait failed
+        System::Call 'kernel32::GetExitCodeProcess(p $setupProcess, *i .R1)'
+      ${EndIf}
+      System::Call 'kernel32::CloseHandle(p $setupProcess)'
+    ${EndIf}
+
+    ${If} $R1 <> 0
+      ${If} $R4 == ""
+        StrCpy $R4 "The final test of Interview Assistant could not run. An antivirus program may be blocking it."
+      ${EndIf}
+      ${If} $setupLog != ""
+        StrCpy $R4 "$R4$\r$\n$\r$\nDetails: $setupLog"
+      ${EndIf}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$R4" /SD IDOK
+      ${If} ${Silent}
+        SetErrorLevel $R1
+      ${EndIf}
+    ${EndIf}
+    SetDetailsPrint none
+  FunctionEnd
+!macroend
+
+!macro customInstall
+  Call runAppSetup
+!macroend
+
+!endif

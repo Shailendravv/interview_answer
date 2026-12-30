@@ -1,6 +1,6 @@
 import { ChildProcess, spawn } from 'child_process'
 import { mkdtempSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { basename, dirname, join, relative } from 'path'
 import { tmpdir, cpus } from 'os'
 import { BaseSTTEngine } from '../../shared/stt/sttProvider'
 
@@ -210,9 +210,12 @@ export class WhisperProvider extends BaseSTTEngine {
   }
 
   private runWhisper(wavPath: string, isFinal: boolean, isLastPiece = true): void {
+    // Relative to the model's folder: whisper.cpp fails on a user name with
+    // letters outside ASCII, and both files are below that user's folder.
+    const cwd = dirname(this.config.modelPath)
     const args = [
-      '-m', this.config.modelPath,
-      '-f', wavPath,
+      '-m', basename(this.config.modelPath),
+      '-f', relative(cwd, wavPath),
       '-t', String(CLI_THREADS),
       '-l', this.config.language || 'en',
       '--no-prints',
@@ -221,7 +224,7 @@ export class WhisperProvider extends BaseSTTEngine {
     if (this.config.initialPrompt) {
       args.push('-p', this.config.initialPrompt)
     }
-    this.process = spawn(this.config.binaryPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    this.process = spawn(this.config.binaryPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
 
     let stdout = ''
     this.process.stdout?.on('data', (data: Buffer) => {

@@ -1,4 +1,6 @@
 import { EventEmitter } from 'events'
+import { tmpdir } from 'os'
+import { dirname, join } from 'path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { WhisperProvider } from '../src/main/stt/WhisperProvider'
 
@@ -48,6 +50,19 @@ describe('WhisperProvider', () => {
     proc.emit('close', 0)
 
     expect(events).toEqual([{ text: 'What is Node.js?', isFinal: false }])
+  })
+
+  it('keeps the user folder out of the arguments, which whisper.cpp cannot read with accents', () => {
+    const local = join(dirname(tmpdir()), 'José')
+    const provider = new WhisperProvider({ modelPath: join(local, 'models', 'm.bin'), binaryPath: 'whisper-cli' })
+    void provider.start()
+    provider.feedAudioChunk(bytes(16000))
+    const [, args, options] = mocks.spawn.mock.calls[0]
+    expect(args[1]).toBe('m.bin')
+    expect(args[3]).toMatch(/^\.\./)
+    expect(args.join()).not.toContain('José')
+    expect(options.cwd).toBe(join(local, 'models'))
+    provider.stop()
   })
 
   it('does not transcribe below the byte threshold', () => {

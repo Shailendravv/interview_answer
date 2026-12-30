@@ -1,7 +1,10 @@
 import { execFile, spawn, spawnSync, ChildProcess } from 'child_process'
-import { existsSync } from 'fs'
-import { join } from 'path'
+import { createHash } from 'crypto'
+import { existsSync, mkdirSync, symlinkSync, unlinkSync } from 'fs'
+import { homedir } from 'os'
+import { dirname, join } from 'path'
 import { createIdleAbortSignal } from './idleSignal'
+import { findFreePort } from '../freePort'
 
 /** The local model for answers, summaries and the optional LLM router. */
 export const OLLAMA_MODEL = 'granite4.2:3b'
@@ -23,7 +26,7 @@ const ALL_GPU_LAYERS = 99
 // environment can turn off llama-server's copy of old prompts in RAM. That
 // copy grew ~125 MB per question up to 8 GB: after 15 minutes of back-to-back
 // questions a 16 GB PC had 0.3 GB left. Model files are shared.
-const OWN_URL = 'http://127.0.0.1:11435'
+const OWN_PORT = 11435
 const SHARED_URL = 'http://127.0.0.1:11434'
 
 /**
@@ -36,6 +39,9 @@ export const OLLAMA_CONNECT_MS = 60000
 // (6 s measured) is this slow. Longer means Ollama hangs, and every following
 // question waits behind this one.
 const OLLAMA_LOADED_CONNECT_MS = 20000
+
+// The first start on a new PC waits for the virus scanner.
+const SERVER_START_MS = 60000
 
 const PULL_RETRY_MS = 15000
 // Ollama saves how far a download got only when the request ends. Closing the
@@ -71,7 +77,42 @@ export type SetupStatus = { text: string; percent?: number } | null
 function ollamaCommand(): string {
   if (process.platform !== 'win32') return 'ollama'
   const bundled = join(process.resourcesPath ?? '', 'ollama', 'ollama.exe')
-  return existsSync(bundled) ? bundled : 'ollama.exe'
+  if (!existsSync(bundled)) return 'ollama.exe'
+  return isAscii(bundled) ? bundled : asciiLinkTo(bundled)
+}
+
+const isAscii = (path: string): boolean => /^[\x20-\x7e]*$/.test(path)
+
+/**
+ * Ollama does not find its GPU library below a folder with letters outside
+ * ASCII and answers on the CPU, so it is started through a plainly named link.
+ */
+function asciiLinkTo(exe: string): string {
+  const folder = dirname(exe)
+  const id = createHash('sha256').update(folder).digest('hex').slice(0, 8)
+  const link = join(process.env.ProgramData || 'C:\\ProgramData', `interview-assistant-ollama-${id}`)
+  try {
+    unlinkSync(link)
+  } catch { /* first start */ }
+  try {
+    symlinkSync(folder, link, 'junction')
+    return join(link, 'ollama.exe')
+  } catch (err) {
+    console.warn('[ollama] no link to its folder; answers may run on the CPU:', err)
+    return exe
+  }
+}
+
+/**
+ * llama-server on Windows cannot open a model below a folder with letters
+ * outside ASCII, such as "C:\Users\José". Started inside the model folder,
+ * Ollama hands it a relative path instead.
+ */
+function modelFolderOptions(): { cwd?: string; env?: { OLLAMA_MODELS: string } } {
+  const folder = process.env.OLLAMA_MODELS || join(homedir(), '.ollama', 'models')
+  if (process.platform !== 'win32' || isAscii(folder)) return {}
+  mkdirSync(folder, { recursive: true })
+  return { cwd: folder, env: { OLLAMA_MODELS: '.' } }
 }
 
 export interface OllamaModel {
@@ -88,7 +129,8 @@ function stripUndefined(options?: OllamaGenerationOptions): OllamaGenerationOpti
 
 export class OllamaService {
   private process: ChildProcess | null = null
-  private baseUrl = OWN_URL
+  private ownUrl = `http://127.0.0.1:${OWN_PORT}`
+  private baseUrl = this.ownUrl
   private ready = false
   private models: Map<string, boolean> = new Map()
   private forceGpu = true
@@ -118,7 +160,10 @@ export class OllamaService {
   private async startServer(): Promise<void> {
     try {
       // Already up only if an earlier run of the app was killed.
-      if (!(await this.isOllamaRunning())) await this.spawnOllama()
+      if (!(await this.isOllamaRunning())) {
+        this.ownUrl = this.baseUrl = `http://127.0.0.1:${await findFreePort('127.0.0.1', OWN_PORT)}`
+        await this.spawnOllama()
+      }
       if (await this.onlySharedHasModels()) throw new Error('its models are in another folder')
     } catch (err) {
       if (!(await this.isOllamaRunning(SHARED_URL))) throw err
@@ -128,7 +173,7 @@ export class OllamaService {
       this.baseUrl = SHARED_URL
     }
     this.ready = true
-    if (this.baseUrl === OWN_URL) await this.unloadShared()
+    if (this.baseUrl === this.ownUrl) await this.unloadShared()
   }
 
   private async isOllamaRunning(url = this.baseUrl): Promise<boolean> {
@@ -148,7 +193,7 @@ export class OllamaService {
 
   /** A model folder chosen in Ollama's own settings is unknown to our server. */
   private async onlySharedHasModels(): Promise<boolean> {
-    const own = (await this.listModels(OWN_URL, 'tags')) ?? []
+    const own = (await this.listModels(this.ownUrl, 'tags')) ?? []
     if (this.modelNames.every((m) => own.includes(m))) return false
     const shared = (await this.listModels(SHARED_URL, 'tags')) ?? []
     return this.modelNames.every((m) => shared.includes(m))
@@ -168,14 +213,17 @@ export class OllamaService {
 
   private spawnOllama(): Promise<void> {
     return new Promise((resolve, reject) => {
+      const { cwd, env } = modelFolderOptions()
       const proc = spawn(ollamaCommand(), ['serve'], {
+        cwd,
         stdio: 'ignore', // an unread pipe blocks Ollama once it is full
         windowsHide: true,
         env: {
           ...process.env,
           OLLAMA_HOST: new URL(this.baseUrl).host,
           OLLAMA_NOPRUNE: '1', // never delete model files the user's Ollama is downloading
-          LLAMA_ARG_CACHE_RAM: '0'
+          LLAMA_ARG_CACHE_RAM: '0',
+          ...env
         }
       })
 
@@ -223,8 +271,8 @@ export class OllamaService {
           }
         } catch { /* not up yet */ }
         if (settled) return
-        if (Date.now() - startedAt > 10000) {
-          fail(`Ollama did not become reachable at ${this.baseUrl} within 10s after starting`)
+        if (Date.now() - startedAt > SERVER_START_MS) {
+          fail(`Ollama did not become reachable at ${this.baseUrl} within ${SERVER_START_MS / 1000}s after starting`)
           return
         }
         setTimeout(() => { void poll() }, 500)
@@ -241,7 +289,7 @@ export class OllamaService {
 
       if (!exists) {
         console.log(`Pulling model ${model}...`)
-        this.onSetup({ text: 'Downloading the answer model (first start only)' })
+        this.onSetup({ text: 'Downloading the answer model (only once)' })
         await this.pullUntilDone(model)
       }
 
@@ -309,7 +357,7 @@ export class OllamaService {
     const percent = Math.floor(((completed ?? 0) / total) * 100)
     if (percent === this.lastPercent) return percent
     this.lastPercent = percent
-    this.onSetup({ text: `Downloading the answer model, ${(total / 1e9).toFixed(1)} GB (first start only)`, percent })
+    this.onSetup({ text: `Downloading the answer model, ${(total / 1e9).toFixed(1)} GB (only once)`, percent })
     return percent
   }
 
@@ -424,6 +472,14 @@ export class OllamaService {
       }
       throw err
     }
+  }
+
+  /** Part of the loaded model that is in GPU memory, 0 to 1. */
+  async gpuShare(): Promise<number> {
+    const res = await fetch(`${this.baseUrl}/api/ps`, { signal: AbortSignal.timeout(5000) })
+    const { models } = (await res.json()) as { models?: { name: string; size: number; size_vram: number }[] }
+    const loaded = models?.find((m) => this.modelNames.includes(m.name))
+    return loaded ? loaded.size_vram / loaded.size : 0
   }
 
   async healthCheck(): Promise<{ ok: boolean; models: string[]; vramWarning?: string }> {

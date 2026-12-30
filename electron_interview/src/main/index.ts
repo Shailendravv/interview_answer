@@ -1,7 +1,9 @@
 import { loadEnvFiles } from "./envFiles";
 import log from "electron-log/main";
 import { resolve, join } from "path";
-import { existsSync } from "fs";
+import { existsSync, statfsSync, writeFileSync } from "fs";
+import { execFileSync, spawn } from "child_process";
+import { cpus, homedir, totalmem, version } from "os";
 import {
   app,
   BrowserWindow,
@@ -25,6 +27,12 @@ import { latencyTracer } from "./telemetry/LatencyTracer";
 import { generationOptionsFromEnv } from "./llm/generationOptions";
 import { describeError } from "./llm/errors";
 import { sttDebugEnabled } from "./sttDebug";
+import { createSttService } from "./stt/SttService";
+import { OllamaService } from "./llm/OllamaService";
+import { runSetup, SETUP_FAILED } from "./setup";
+
+// The installer runs the app once like this to download and test everything.
+const setupMode = app.commandLine.hasSwitch("setup");
 
 // Installs from before the rename keep their data (.env, history, projects.json)
 // in the old folder. Must run before anything resolves userData.
@@ -35,7 +43,7 @@ if (!app.commandLine.hasSwitch("user-data-dir") && existsSync(legacyUserData)) {
 
 // A second copy would compete for the database, the shortcut and the GPU. The
 // lock is per user-data folder, so it must come after the path is chosen.
-if (!app.requestSingleInstanceLock()) app.exit(0);
+if (!app.requestSingleInstanceLock()) app.exit(setupMode ? SETUP_FAILED : 0);
 app.on("second-instance", () => {
   mainWindow?.show();
   mainWindow?.focus();
@@ -44,6 +52,7 @@ app.on("second-instance", () => {
 // Persist every console.* call (main + renderer) to a rotating file so packaged
 // builds, which have no attached terminal, keep their diagnostics:
 // Windows %APPDATA%\<app>\logs\main.log, macOS ~/Library/Logs/<app>/main.log.
+if (setupMode) log.transports.file.fileName = "install.log";
 log.initialize({ preload: false, spyRendererConsole: true });
 Object.assign(console, log.functions);
 
@@ -79,6 +88,8 @@ interface WhisperPaths {
 }
 
 function whisperDirCandidates(): string[] {
+  // An installed app uses only its own files, whatever folder it starts in.
+  if (app.isPackaged) return [resolve(process.resourcesPath, "whisper.cpp")];
   const cwd = process.cwd();
   const appPath = app.getAppPath();
   return [
@@ -326,8 +337,16 @@ ipcMain.handle(IPC.PROJECTS_LIST, () => {
   return projectCatalog.getBundleForRenderer();
 });
 ipcMain.handle(IPC.PROJECTS_OPEN, async () => {
+  const path = projectCatalog.getProjectsJsonPath();
+  // A new Windows PC has no program for .json files.
+  if (process.platform === "win32" && app.isPackaged) {
+    spawn("notepad.exe", [path], { detached: true, stdio: "ignore" }).on("error", (err) =>
+      console.warn("[projects] Notepad did not start:", err),
+    );
+    return null;
+  }
   try {
-    const err = await shell.openPath(projectCatalog.getProjectsJsonPath());
+    const err = await shell.openPath(path);
     return err || null;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
@@ -515,7 +534,55 @@ async function createWindow(): Promise<void> {
 
 app.disableHardwareAcceleration();
 
+function logPcDetails(): void {
+  const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
+  const disk = statfsSync(homedir());
+  console.log(`[setup] Interview Assistant ${app.getVersion()} on ${version()} ${process.getSystemVersion()}`);
+  console.log(`[setup] ${cpus()[0]?.model}, ${gb(totalmem())} RAM, ${gb(disk.bavail * disk.bsize)} disk space free`);
+  try {
+    const query = "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + ', driver ' + $_.DriverVersion }";
+    const cards = execFileSync("powershell.exe", ["-NoProfile", "-Command", query], { encoding: "utf8", timeout: 20000, windowsHide: true });
+    console.log("[setup] Graphics:", cards.trim().split(/\r?\n/).join("; "));
+  } catch (err) {
+    console.warn("[setup] Graphics card unknown:", describeError(err));
+  }
+}
+
+/** Percent, text and log file, one per line, in the encoding NSIS reads. */
+function writeSetupStatus(file: string, lines: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return writeFileSync(file, lines, "utf16le");
+    } catch (err) {
+      // The installer locks the file while it reads it.
+      if (attempt === 50) return console.warn("[setup] installer window not updated:", err);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
+
+async function setUp(): Promise<void> {
+  logPcDetails();
+  const statusFile = app.commandLine.getSwitchValue("setup-status");
+  const code = await runSetup({
+    stt: createSttService(sttConfig),
+    createOllama: (onSetup) => new OllamaService(undefined, onSetup),
+    report: (text, percent) => {
+      console.log("[setup]", text);
+      if (statusFile) writeSetupStatus(statusFile, `${percent ?? ""}\r\n${text}\r\n${log.transports.file.getFile().path}\r\n`);
+    },
+  });
+  console.log("[setup] finished with code", code);
+  app.exit(code);
+}
+
 app.whenReady().then(async () => {
+  if (setupMode) {
+    return setUp().catch((err) => {
+      console.error("[setup] failed:", err);
+      app.exit(SETUP_FAILED);
+    });
+  }
   electronApp.setAppUserModelId("com.interview-answer");
 
   // Auto-grant getDisplayMedia requests (no picker) for system audio capture

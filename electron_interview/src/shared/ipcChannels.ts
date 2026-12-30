@@ -52,6 +52,8 @@ export const IPC = {
   STATUS_UPDATE: 'status:update',
   ERROR_OCCURRED: 'error:occurred',
   STT_STATUS: 'stt:status',
+  // First-start download of the answer model; null when done
+  SETUP_STATUS: 'setup:status',
 
   // Latency telemetry (main → renderer; renderer invoke → main)
   LATENCY_REPORT: 'latency:report',

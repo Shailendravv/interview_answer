@@ -1,4 +1,4 @@
-import { OLLAMA_CONNECT_MS, OllamaService } from './OllamaService'
+import { OLLAMA_CONNECT_MS, OllamaService, SetupStatus } from './OllamaService'
 import { OllamaProvider } from './OllamaProvider'
 import { ProviderChain, FallbackEvent } from './ProviderChain'
 import { GroqProvider } from './cloud/GroqProvider'
@@ -23,9 +23,14 @@ export class LlmOrchestrator {
   private fallbackListeners: ((event: FallbackEvent) => void)[] = []
 
   private lastPreconnectAt = 0
+  private setupStatus: SetupStatus = null
+  private setupListener: ((status: SetupStatus) => void) | null = null
 
   constructor(keys: ProviderKeys) {
-    this.ollamaService = new OllamaService()
+    this.ollamaService = new OllamaService(undefined, (status) => {
+      this.setupStatus = status
+      this.setupListener?.(status)
+    })
     this.router = new OllamaProvider(this.ollamaService)
 
     if (keys.groq) {
@@ -63,6 +68,12 @@ export class LlmOrchestrator {
   /** Called whenever a generation falls back to the next provider. */
   onFallback(listener: (event: FallbackEvent) => void): void {
     this.fallbackListeners.push(listener)
+  }
+
+  /** First-start progress; the listener gets the current state at once. */
+  onSetupStatus(listener: (status: SetupStatus) => void): void {
+    this.setupListener = listener
+    listener(this.setupStatus)
   }
 
   setGenerationModel(model: GenerationModel): void {

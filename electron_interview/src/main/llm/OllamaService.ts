@@ -1,4 +1,6 @@
 import { execFile, spawn, spawnSync, ChildProcess } from 'child_process'
+import { existsSync } from 'fs'
+import { join } from 'path'
 import { createIdleAbortSignal } from './idleSignal'
 
 /** The local model for answers, summaries and the optional LLM router. */
@@ -35,6 +37,12 @@ export const OLLAMA_CONNECT_MS = 60000
 // question waits behind this one.
 const OLLAMA_LOADED_CONNECT_MS = 20000
 
+const PULL_RETRY_MS = 15000
+// Ollama saves how far a download got only when the request ends. Closing the
+// app kills it, which lost everything so far, so the request is renewed this often.
+const PULL_SAVE_PERCENT = 10
+const PULL_SAVE_PAUSE_MS = 1000
+
 // Silence allowed while downloading a model; checking a 2 GB file is silent too.
 const PULL_STALL_MS = 300000
 
@@ -56,6 +64,16 @@ export interface OllamaStream {
 }
 
 
+/** First-start progress for the window; null once answers can be generated. */
+export type SetupStatus = { text: string; percent?: number } | null
+
+/** The Windows installer brings its own Ollama; elsewhere the installed one is used. */
+function ollamaCommand(): string {
+  if (process.platform !== 'win32') return 'ollama'
+  const bundled = join(process.resourcesPath ?? '', 'ollama', 'ollama.exe')
+  return existsSync(bundled) ? bundled : 'ollama.exe'
+}
+
 export interface OllamaModel {
   name: string
   loaded: boolean
@@ -74,11 +92,30 @@ export class OllamaService {
   private ready = false
   private models: Map<string, boolean> = new Map()
   private forceGpu = true
+  private lastPercent = -1
+  /** stop() was called: the app is closing. */
+  private stopped = false
   private orphansKilled: Promise<void> = Promise.resolve()
 
-  constructor(private modelNames: string[] = [OLLAMA_MODEL]) {}
+  constructor(private modelNames: string[] = [OLLAMA_MODEL], private onSetup: (status: SetupStatus) => void = () => {}) {}
 
   async start(): Promise<void> {
+    try {
+      await this.startServer()
+    } catch (err) {
+      this.onSetup({ text: `The answer engine could not start: ${err instanceof Error ? err.message : String(err)}` })
+      throw err
+    }
+
+    for (const model of this.modelNames) {
+      await this.ensureModel(model)
+    }
+    this.onSetup(null)
+
+    this.preloadModels()
+  }
+
+  private async startServer(): Promise<void> {
     try {
       // Already up only if an earlier run of the app was killed.
       if (!(await this.isOllamaRunning())) await this.spawnOllama()
@@ -87,16 +124,11 @@ export class OllamaService {
       if (!(await this.isOllamaRunning(SHARED_URL))) throw err
       console.warn('[ollama] using the Ollama that is already running:', err)
       this.stop()
+      this.stopped = false
       this.baseUrl = SHARED_URL
     }
     this.ready = true
     if (this.baseUrl === OWN_URL) await this.unloadShared()
-
-    for (const model of this.modelNames) {
-      await this.ensureModel(model)
-    }
-
-    this.preloadModels()
   }
 
   private async isOllamaRunning(url = this.baseUrl): Promise<boolean> {
@@ -136,8 +168,7 @@ export class OllamaService {
 
   private spawnOllama(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const cmd = process.platform === 'win32' ? 'ollama.exe' : 'ollama'
-      const proc = spawn(cmd, ['serve'], {
+      const proc = spawn(ollamaCommand(), ['serve'], {
         stdio: 'ignore', // an unread pipe blocks Ollama once it is full
         windowsHide: true,
         env: {
@@ -210,7 +241,8 @@ export class OllamaService {
 
       if (!exists) {
         console.log(`Pulling model ${model}...`)
-        await this.pullModel(model)
+        this.onSetup({ text: 'Downloading the answer model (first start only)' })
+        await this.pullUntilDone(model)
       }
 
       this.models.set(model, false)
@@ -219,7 +251,26 @@ export class OllamaService {
     }
   }
 
-  private async pullModel(model: string): Promise<void> {
+  /** Without the model there are no answers, so an interrupted download is retried until it works. */
+  private async pullUntilDone(model: string): Promise<void> {
+    for (;;) {
+      try {
+        while (!(await this.pullModel(model))) await new Promise((r) => setTimeout(r, PULL_SAVE_PAUSE_MS))
+        return
+      } catch (err) {
+        if (this.stopped) throw err
+        console.warn('[ollama] model download interrupted; retrying:', err)
+        const why = /space/i.test(String(err)) ? 'The disk is full' : 'Check the internet connection'
+        this.onSetup({ text: `The answer model could not be downloaded. ${why}; retrying automatically.` })
+        await new Promise((r) => setTimeout(r, PULL_RETRY_MS))
+        if (!this.stopped && !(await this.isOllamaRunning())) await this.spawnOllama().catch(() => {})
+      }
+    }
+  }
+
+  /** False when it stopped early to save the progress; call again to go on. */
+  private async pullModel(model: string): Promise<boolean> {
+    let startPercent: number | undefined
     // Streamed, so a slow download only fails when it stops making progress.
     const idle = createIdleAbortSignal(PULL_STALL_MS, PULL_STALL_MS)
     try {
@@ -238,12 +289,28 @@ export class OllamaService {
         idle.progress()
         // Keep the last full line plus whatever has arrived of the next one.
         tail = (tail + decoder.decode(chunk, { stream: true })).split('\n').slice(-2).join('\n')
+        const percent = tail.includes('\n') ? this.reportDownload(tail.split('\n')[0]) : undefined
+        startPercent ??= percent
+        // Leaving the loop closes the request.
+        if (percent !== undefined && percent < 95 && percent - startPercent! >= PULL_SAVE_PERCENT) return false
       }
       const last = JSON.parse(tail.trim().split('\n').pop() || '{}') as { status?: string; error?: string }
       if (last.status !== 'success') throw new Error(`Failed to pull model ${model}: ${last.error ?? 'download ended early'}`)
+      return true
     } finally {
       idle.dispose()
     }
+  }
+
+  /** Only the model file itself is worth showing; the other parts are a few KB. */
+  private reportDownload(line: string): number | undefined {
+    const { completed, total } = /"error"|^$/.test(line) ? {} : (JSON.parse(line) as { completed?: number; total?: number })
+    if (!total || total < 1e8) return undefined
+    const percent = Math.floor(((completed ?? 0) / total) * 100)
+    if (percent === this.lastPercent) return percent
+    this.lastPercent = percent
+    this.onSetup({ text: `Downloading the answer model, ${(total / 1e9).toFixed(1)} GB (first start only)`, percent })
+    return percent
   }
 
   private async preloadModels(): Promise<void> {
@@ -385,6 +452,7 @@ export class OllamaService {
 
   /** Stops Ollama only if this app started it. */
   stop(): void {
+    this.stopped = true
     if (this.process) {
       if (process.platform === 'win32' && this.process.pid) {
         // The whole tree: killing only `ollama serve` can leave its

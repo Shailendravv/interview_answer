@@ -35,6 +35,16 @@ win:
     - nsis
     - portable
   extraResources:
+    # Ollama, so nothing has to be installed first (scripts/fetch-ollama.mjs).
+    # The answer model (2.2 GB) exceeds what an NSIS installer can hold; the
+    # app downloads it on the first start.
+    - from: vendor/ollama
+      to: ollama
+    # Ollama keeps the MSVC runtime in vulkan/, but Windows looks next to
+    # llama-server.exe; without this a PC lacking the runtime loses the GPU.
+    - from: vendor/ollama/lib/ollama/vulkan
+      to: ollama/lib/ollama
+      filter: [msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll]
     - from: ../whisper.cpp/build/bin/Release/whisper-cli.exe
       to: whisper.cpp/build/bin/Release/whisper-cli.exe
     - from: ../whisper.cpp/build/bin/Release/whisper-server.exe

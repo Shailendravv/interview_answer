@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn(), execFile: vi.fn() }))
 vi.mock('child_process', () => mocks)
 
-import { OLLAMA_MODEL, OllamaService } from '../src/main/llm/OllamaService'
+import { OLLAMA_MODEL, OllamaService, type SetupStatus } from '../src/main/llm/OllamaService'
 
 describe('OllamaService process ownership', () => {
   const realFetch = global.fetch
@@ -83,26 +83,32 @@ describe('OllamaService process ownership', () => {
     warn.mockRestore()
   })
 
-  it.each([
-    ['{"status":"success"}', undefined],
-    ['{"error":"no space left"}', 'no space left']
-  ])('reads the result of a streamed model download: %s', async (lastLine, failure) => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const chunks = ['{"status":"pulling manifest"}\n', '{"status":"veri', 'fying"}\n', `${lastLine}\n`]
+  it('shows the model download and resumes it after an interruption', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const at = (percent: number): string => `{"status":"pulling","completed":${percent * 22000000},"total":2200000000}\n`
+    // Lost connection; then 10% further, where the progress gets saved; then done.
+    const endings = ['{"error":"connection lost"}\n', at(60), '{"status":"success"}\n']
     global.fetch = vi.fn(async (url: unknown) =>
       String(url).endsWith('/api/pull')
         ? new Response(new ReadableStream({
             start(c) {
-              for (const chunk of chunks) c.enqueue(new TextEncoder().encode(chunk))
+              for (const chunk of [at(50).slice(0, 30), at(50).slice(30), endings.shift()]) c.enqueue(new TextEncoder().encode(chunk))
               c.close()
             }
           }))
         : new Response(JSON.stringify({ models: [] }))
     ) as never
-    await new OllamaService().start()
-    if (failure) expect(String(error.mock.calls[0]?.[1])).toContain(failure)
-    else expect(error).not.toHaveBeenCalled()
-    error.mockRestore()
+    const shown: SetupStatus[] = []
+    const started = new OllamaService(undefined, (s) => shown.push(s)).start()
+    await vi.advanceTimersByTimeAsync(16000)
+    await started
+    expect(shown.some((s) => s?.percent === 50)).toBe(true)
+    expect(shown.some((s) => s?.text.includes('Check the internet connection'))).toBe(true)
+    expect(endings).toEqual([])
+    expect(shown.at(-1)).toBeNull()
+    warn.mockRestore()
+    vi.useRealTimers()
   })
 
   it('retries without forcing the GPU when the model does not fit, and stays that way', async () => {

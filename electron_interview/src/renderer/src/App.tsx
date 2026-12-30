@@ -37,6 +37,7 @@ function App(): JSX.Element {
 
   const [sttEngine, setSttEngine] = useState("");
   const [sttError, setSttError] = useState<string | null>(null);
+  const [setup, setSetup] = useState<{ text: string; percent?: number } | null>(null);
   const [codingInput, setCodingInput] = useState("");
   const [generationModel, setGenerationModel] = useState<"ollama" | "groq">(
     () =>
@@ -263,6 +264,8 @@ function App(): JSX.Element {
       setSttError(payload.error);
     });
 
+    api.on("setup:status", (data) => setSetup(data as typeof setup));
+
     const onAudioSilent = (): void => setAudioSilentWarning(true);
     window.addEventListener("audio:silent", onAudioSilent);
     const onAudioSource = (e: Event): void => {
@@ -333,6 +336,7 @@ function App(): JSX.Element {
           "answer:error",
           "status:update",
           "stt:status",
+          "setup:status",
         ] as const
       ).forEach((ch) => api.removeAllListeners(ch));
     };
@@ -610,6 +614,23 @@ function App(): JSX.Element {
                     Answer
                   </button>
                 </div>
+
+                {setup && (
+                  <div
+                    role="status"
+                    className="bg-blue-500/10 backdrop-blur-md text-blue-200 text-xs px-3 py-2 rounded-lg border border-blue-500/30"
+                  >
+                    <div className="flex justify-between gap-2">
+                      <span>{setup.text}</span>
+                      {setup.percent !== undefined && <span>{setup.percent}%</span>}
+                    </div>
+                    {setup.percent !== undefined && (
+                      <div className="mt-1.5 h-1 rounded bg-white/10">
+                        <div className="h-1 rounded bg-blue-400" style={{ width: `${setup.percent}%` }} />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {audioSilentWarning && (
                   <div className="flex items-center gap-2 bg-yellow-500/10 backdrop-blur-md text-yellow-300 text-xs px-3 py-2 rounded-lg border border-yellow-500/30">

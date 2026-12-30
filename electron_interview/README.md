@@ -6,6 +6,16 @@ An Electron-based desktop application that provides real-time AI-powered answers
 
 ---
 
+## Install (Windows)
+
+Run `Interview Assistant Setup <version>.exe`. Nothing has to be installed first: the speech engine, its model and Ollama are inside. On the first start the app downloads the answer model (`granite4.2:3b`, 2.2 GB) once and shows the progress; an interrupted download goes on from the last saved 10% step.
+
+- Needs Windows 10/11 (64-bit), about 4 GB of free disk space and internet for the first start. A 4 GB GPU with a current driver is recommended; without one, answers are slow.
+- The setup file is not signed, so Windows SmartScreen may ask: **More info → Run anyway**.
+- Uninstalling keeps the answer model in `%USERPROFILE%\.ollama\models`, because an installed Ollama shares that folder.
+
+The rest of this file is for development.
+
 ## Prerequisites
 
 - **Node.js** >= 18
@@ -89,7 +99,7 @@ Required models (auto-pulled on first run):
 ollama pull granite4.2:3b
 ```
 
-The app starts its own copy of Ollama (port 11435) with the installed models, so nothing has to be running. To use Ollama yourself:
+The app starts its own copy of Ollama (port 11435) with the installed models, so nothing has to be running. Installed builds use the Ollama inside the installer (`scripts/fetch-ollama.mjs` prepares it for `npm run dist`); in development it is the one on `PATH`. To use Ollama yourself:
 
 ```bash
 ollama serve
@@ -340,7 +350,7 @@ npm run typecheck
 ## Troubleshooting
 
 ### "Ollama is not running"
-The app starts its own Ollama on port 11435 and stops it on exit. If that fails, it uses the one on port 11434, so check that Ollama is installed and running: `ollama serve`. On that one, long sessions use more RAM: Ollama keeps up to 8 GB of old prompts unless it was started with `LLAMA_ARG_CACHE_RAM=0`.
+The app starts its own Ollama on port 11435 and stops it on exit. If that fails, it uses the one on port 11434, so installing and starting Ollama helps then. On that one, long sessions use more RAM: Ollama keeps up to 8 GB of old prompts unless it was started with `LLAMA_ARG_CACHE_RAM=0`.
 
 ### "No API keys configured"
 The app falls back to local Ollama for generation. For better results, add at least one cloud provider API key.

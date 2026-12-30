@@ -502,6 +502,7 @@ async function createWindow(): Promise<void> {
   // Preload STT engine in the background so capture sessions start instantly.
   // After page load, or an early engine status would reach no listener.
   win.webContents.once("did-finish-load", () => {
+    llm.onSetupStatus((status) => win.webContents.send(IPC.SETUP_STATUS, status));
     audioService?.initStt().catch((err) => {
       console.warn("[stt] Failed to initialize STT engine:", err);
     });

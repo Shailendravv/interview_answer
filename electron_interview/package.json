@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
-    "dist": "electron-vite build && electron-builder --win",
-    "dist:portable": "electron-vite build && electron-builder --win portable",
+    "dist": "node scripts/fetch-ollama.mjs && electron-vite build && electron-builder --win",
+    "dist:portable": "node scripts/fetch-ollama.mjs && electron-vite build && electron-builder --win portable",
     "dist:mac": "electron-vite build && electron-builder --mac",
     "preview": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",

@@ -79,6 +79,8 @@ export class AudioService {
   /** Audio of the utterance in progress, across continuation segments. */
   private utteranceAudio: Buffer[] = []
   private awaitingJoinedTranscript = false
+  /** Text of the held question from before `utteranceAudio`. */
+  private heldPrefix = ''
   private sttInit: Promise<void> | null = null
   private lastRestartAt = 0
   private muted = false
@@ -167,15 +169,17 @@ export class AudioService {
     this.onTentativeTranscript?.(null)
     this.continuationCount = 0
     this.speechInProgress = false
+    this.heldPrefix = ''
     this.utteranceAudio = []
     this.awaitingJoinedTranscript = false
 
     // A worker still flushing for the previous Stop must not feed this session.
     this.dropWorker()
 
-    // If the engine is still loading (started at launch), wait for it before feeding audio.
+    // Waits for an engine still loading since launch, and revives a dead one.
+    // A healthy engine only gets a health check.
     try {
-      await this.sttInit
+      await this.initStt()
     } catch { /* engine failed to start; Noop/fallback path still runs */ }
     // Stopped while the engine was loading.
     if (!this.isCapturing) return
@@ -251,7 +255,12 @@ export class AudioService {
 
     worker.on('error', (err) => {
       console.error('Audio worker thread error:', err)
-      if (this.worker === worker) this.workerReady = false
+      if (this.worker !== worker) return
+      // An error ends the thread. One that never came up would only fail again.
+      const wasReady = this.workerReady
+      this.workerReady = false
+      this.speechInProgress = false
+      if (wasReady && this.isCapturing) this.spawnWorker()
     })
   }
 
@@ -331,6 +340,9 @@ export class AudioService {
       const now = performance.now()
       latencyTracer.beginSegment(now - (msg.meta?.trailingSilenceMs ?? 0), now)
 
+      // Its transcript is due shortly; do not release the held text just before it.
+      if (this.continuationTimer) this.armContinuationTimeout()
+
       const buf = Buffer.from(msg.data)
       this.feedSegment(buf)
       return
@@ -397,7 +409,7 @@ export class AudioService {
    * merging cannot recover what a bad decode already threw away.
    */
   private feedSegment(buf: Buffer): void {
-    if (this.pendingUtterance !== null) {
+    if (this.pendingUtterance !== null && this.utteranceAudio.length > 0) {
       const joined = Buffer.concat([...this.utteranceAudio, buf])
       if (joined.length <= MAX_JOINED_BYTES) {
         this.utteranceAudio.push(buf)
@@ -418,11 +430,9 @@ export class AudioService {
   private handleUtteranceComplete(text: string): void {
     // A joined re-transcription already covers the whole utterance, so it
     // supersedes the held fragment rather than being appended to it.
-    const merged = this.awaitingJoinedTranscript
-      ? text
-      : this.pendingUtterance
-        ? mergeTranscript(this.pendingUtterance, text)
-        : text
+    // Text from before the joined audio is kept in front of it.
+    if (!this.awaitingJoinedTranscript) this.heldPrefix = this.pendingUtterance ?? ''
+    const merged = this.heldPrefix ? mergeTranscript(this.heldPrefix, text) : text
     this.awaitingJoinedTranscript = false
     this.pendingUtterance = merged
 
@@ -482,6 +492,7 @@ export class AudioService {
 
   private commitUtterance(text: string): void {
     this.activityHoldUsed = false
+    this.heldPrefix = ''
     this.utteranceAudio = []
     this.awaitingJoinedTranscript = false
     this.clearCommitTimer()
@@ -500,6 +511,13 @@ export class AudioService {
     this.clearContinuationTimeout()
     this.continuationTimer = setTimeout(() => {
       this.continuationTimer = null
+      // Still talking: the rest of the question is on its way. Bounded, because
+      // steady noise can also look like speech.
+      if (this.speechInProgress && this.continuationCount < MAX_CONTINUATION_SEGMENTS) {
+        this.continuationCount++
+        this.armContinuationTimeout()
+        return
+      }
       const pending = this.pendingUtterance
       if (pending) this.commitUtterance(pending)
     }, CONTINUATION_TIMEOUT_MS)

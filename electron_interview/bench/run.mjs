@@ -1,9 +1,7 @@
 // Launches the evaluation suites under Electron's bundled Node.
 //
-// better-sqlite3 is rebuilt for Electron's ABI (postinstall), so the app's real
-// DatabaseService cannot load under plain Node. ELECTRON_RUN_AS_NODE=1 runs the
-// Electron binary as a plain Node runtime with the matching ABI, which lets the
-// harness exercise production modules instead of fakes.
+// ELECTRON_RUN_AS_NODE=1 runs the Electron binary as a plain Node runtime, so the
+// harness exercises production modules on the same Node version as the app.
 //
 // Usage: node bench/run.mjs [suite...] [--runs=5] [--engine=cpu|cuda|vulkan] [--verbose]
 //   suite: routing | answers | stt | e2e   (default: all)

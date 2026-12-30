@@ -153,7 +153,7 @@ describe('WhisperServerProvider', () => {
     expect(events[0]).toEqual({ text: 'Node.js is a runtime', isFinal: false })
   })
 
-  it('transcribe timeout resets busy and the pipeline recovers', async () => {
+  it('kills a hung server and transcribes the same audio again', async () => {
     const provider = new WhisperServerProvider({
       modelPath: '/models/ggml-small.en.bin',
       binaryPath: 'whisper-server',
@@ -187,19 +187,37 @@ describe('WhisperServerProvider', () => {
       })
     })
 
+    const hung = mocks.spawn.mock.results[0].value as FakeProcess
+    hung.kill = () => {
+      hung.killed = true
+      setTimeout(() => hung.emit('exit', null), 0)
+    }
     provider.feedAudioChunk(bytes(16000))
 
-    await new Promise((r) => setTimeout(r, 150))
-
-    // Timed-out request produced no transcript and did not surface as an engine error.
-    expect(events).toHaveLength(0)
+    // The question is late, not lost, and does not surface as an engine error.
+    await vi.waitFor(() => expect(events).toEqual([{ text: 'recovered', isFinal: false }]))
+    expect(hung.killed).toBe(true)
+    expect(mocks.spawn).toHaveBeenCalledTimes(2)
     expect(errors).toHaveLength(0)
+    events.length = 0
 
     // Pipeline is unblocked: a new segment transcribes normally and finalizes.
     provider.feedAudioChunk(bytes(16000))
     provider.finalize()
     await vi.waitFor(() => expect(events).toHaveLength(1))
     expect(events[0]).toEqual({ text: 'recovered', isFinal: true })
+  })
+
+  it('keeps respawning after crashes spread over a long session', async () => {
+    const provider = makeProvider()
+    await provider.start()
+    for (let crash = 1; crash <= 6; crash++) {
+      const proc = mocks.spawn.mock.results.at(-1)!.value as FakeProcess
+      proc.emit('exit', 1)
+      await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(crash + 1))
+      await provider.start() // waits for the respawn instead of adding a server
+    }
+    expect(mocks.spawn).toHaveBeenCalledTimes(7)
   })
 
   it('appends the prompt form field when initialPrompt is configured', async () => {

@@ -125,3 +125,10 @@ describe('ProviderChain sequential fallback', () => {
     expect(events).toEqual([])
   })
 })
+
+it('still tries the last provider when every circuit is open', async () => {
+  const ollama = new FakeProvider('ollama', { error: new Error('down') })
+  const { chain } = chainOf(ollama)
+  for (let i = 0; i < 5; i++) await expect(collect(chain)).rejects.toThrow('down')
+  expect(ollama.calls).toBe(5)
+})

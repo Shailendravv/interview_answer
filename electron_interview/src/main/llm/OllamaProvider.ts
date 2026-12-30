@@ -1,12 +1,12 @@
 import { LlmProvider, GenerationRequest, GenerationResponse } from './LlmProvider'
-import { OllamaService, OllamaStream } from './OllamaService'
+import { OLLAMA_MODEL, OllamaService, OllamaStream } from './OllamaService'
 
 export class OllamaProvider extends LlmProvider {
   readonly name = 'ollama'
 
   constructor(
     private ollama: OllamaService,
-    private modelName = 'qwen2.5-coder:1.5b'
+    private modelName = OLLAMA_MODEL
   ) {
     super()
   }

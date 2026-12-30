@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { FallbackSTTEngine, createSttService, resolveSttLanguage } from '../src/main/stt/SttService'
-import type { STTEngine } from '../src/shared/stt/sttProvider'
+import { EngineGoneError, type STTEngine } from '../src/shared/stt/sttProvider'
 
 class FakeEngine extends EventEmitter implements STTEngine {
   started = 0
@@ -86,6 +86,23 @@ describe('FallbackSTTEngine', () => {
     server.emit('transcript', 'stale', true)
     cli.emit('transcript', 'fresh', true)
     expect(texts).toEqual(['fresh'])
+  })
+
+  it('advances at once when the engine cannot come back', async () => {
+    const chain = new FallbackSTTEngine([new FakeEngine('whisper-server'), new FakeEngine('whisper-cli')])
+    await chain.start()
+    ;(chain as unknown as { currentEngine: FakeEngine }).currentEngine.emit('error', new EngineGoneError('gave up'))
+    await vi.waitFor(() => expect(chain.currentEngineName).toBe('whisper-cli'))
+  })
+
+  it('tries every engine again on the next start after all have failed', async () => {
+    const server = new FakeEngine('whisper-server', true)
+    const chain = new FallbackSTTEngine([server])
+    chain.on('error', () => {})
+    await chain.start()
+    server.start = async () => {}
+    await chain.start()
+    expect(chain.currentEngineName).toBe('whisper-server')
   })
 
   it('forgets old errors outside the window', async () => {

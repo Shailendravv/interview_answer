@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'fs'
 import { createServer, AddressInfo } from 'net'
 import { join } from 'path'
 import { tmpdir, cpus } from 'os'
-import { BaseSTTEngine } from '../../shared/stt/sttProvider'
+import { BaseSTTEngine, EngineGoneError } from '../../shared/stt/sttProvider'
 import { latencyTracer } from '../telemetry/LatencyTracer'
 import { sttDebugEnabled } from '../sttDebug'
 
@@ -64,6 +64,12 @@ const MAX_CHUNK_BYTES = 256 * 1024
 // (bench/, 8-core laptop). 30s leaves >3x headroom for slower CPUs while a
 // hung server no longer blocks every following segment for a full minute.
 const DEFAULT_INFERENCE_TIMEOUT_MS = 30000
+// GPU builds answer in 0.2-2s, so 10s of silence means the server hangs.
+const GPU_INFERENCE_TIMEOUT_MS = 10000
+
+// Respawn attempts after a crash; a server that came up gets a fresh budget.
+const SPAWN_RETRIES = 3
+const EXIT_WAIT_MS = 500
 
 // Windows STATUS_DLL_NOT_FOUND: the binary cannot load at all (e.g. a CUDA
 // build on a machine without the CUDA runtime). Respawning cannot fix that,
@@ -82,6 +88,11 @@ function findFreePort(host: string, preferred: number): Promise<number> {
       })
     })
   return tryPort(preferred).catch(() => tryPort(0))
+}
+
+interface InferenceResult {
+  text?: string
+  segments?: { text: string; no_speech_prob?: number; avg_logprob?: number }[]
 }
 
 export class WhisperServerProvider extends BaseSTTEngine {
@@ -104,6 +115,8 @@ export class WhisperServerProvider extends BaseSTTEngine {
   private healthController: AbortController | null = null
   private abortController: AbortController | null = null
   private startPromise: Promise<void> | null = null
+  /** Settles when the respawn after a crash is ready or has given up. */
+  private respawn: Promise<void> | null = null
   /** Vulkan device chosen by the probe (preferDiscreteGpu); kept across respawns. */
   private gpuDevice: number | undefined
 
@@ -113,7 +126,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
     this.host = config.host || '127.0.0.1'
     this.port = config.port || 8080
     this.noSpeechThreshold = config.noSpeechThreshold ?? 0.6
-    this.inferenceTimeoutMs = config.inferenceTimeoutMs ?? DEFAULT_INFERENCE_TIMEOUT_MS
+    this.inferenceTimeoutMs = config.inferenceTimeoutMs ?? (config.selfTest ? GPU_INFERENCE_TIMEOUT_MS : DEFAULT_INFERENCE_TIMEOUT_MS)
   }
 
   private get baseUrl(): string {
@@ -129,6 +142,8 @@ export class WhisperServerProvider extends BaseSTTEngine {
   }
 
   private async doStart(): Promise<void> {
+    // A crashed server may be coming back already; do not start a second one.
+    await this.respawn
     this.stopping = false
 
     // Only a server this provider started: anything else answering on the port
@@ -155,7 +170,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
       if (this.config.preferDiscreteGpu && this.gpuDevice === undefined) {
         this.gpuDevice = await this.probeVulkanDevice()
       }
-      await this.spawnServer(3)
+      await this.spawnServer(SPAWN_RETRIES)
       if (this.config.selfTest) await this.runSelfTest()
       this.emit('ready')
       this.emit('status', { engine: this.name, error: null })
@@ -290,6 +305,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
     const serverReady = new Promise<void>((resolve, reject) => {
       const controller = new AbortController()
       let exited = false
+      let ready = false
       proc.once('exit', (code) => {
         console.warn(`[whisper-server] exited with code ${code}`)
         // Stop this process's health polling; a respawn polls for itself.
@@ -307,10 +323,23 @@ export class WhisperServerProvider extends BaseSTTEngine {
           return
         }
 
-        if (retryCount > 0) {
-          console.log(`[whisper-server] respawning (${retryCount} retries left)...`)
+        // Crashes hours apart must not add up to "gave up" in a long session.
+        const retries = ready ? SPAWN_RETRIES : retryCount
+        if (retries > 0) {
+          console.log(`[whisper-server] respawning (${retries} retries left)...`)
           this.emit('status', { engine: this.name, error: 'reconnecting' })
-          this.spawnServer(retryCount - 1, 2000).then(resolve, reject)
+          const next = this.spawnServer(retries - 1, ready ? 0 : 2000)
+          next.then(resolve, reject)
+          if (ready) {
+            this.respawn = next.then(
+              () => {
+                if (!this.stopping) this.emit('status', { engine: this.name, error: null })
+              },
+              (err) => {
+                if (!this.stopping) this.emit('error', new EngineGoneError(err instanceof Error ? err.message : String(err)))
+              }
+            )
+          }
         } else {
           reject(new Error('whisper-server exited and gave up retrying'))
         }
@@ -321,6 +350,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
         .then(() => {
           if (!this.stopping) {
             controller.abort()
+            ready = true
             resolve()
           } else {
             reject(new Error('whisper-server stopped'))
@@ -485,33 +515,20 @@ export class WhisperServerProvider extends BaseSTTEngine {
     const wav = this.pcmToWav(pcm16)
     const controller = new AbortController()
     this.abortController = controller
-    const timer = setTimeout(
-      () => controller.abort(new DOMException('timed out', 'TimeoutError')),
-      this.inferenceTimeoutMs
-    )
 
     try {
       latencyTracer.markSttStage('T2')
-      const form = new FormData()
-      form.append('file', new Blob([wav], { type: 'audio/wav' }), 'chunk.wav')
-      form.append('response_format', 'verbose_json')
-      if (this.config.initialPrompt) {
-        form.append('prompt', this.config.initialPrompt)
-      }
-
-      const res = await fetch(`${this.baseUrl}/inference`, {
-        method: 'POST',
-        body: form,
-        signal: controller.signal
-      })
-
-      if (!res.ok) {
-        throw new Error(`whisper-server returned ${res.status}`)
-      }
-
-      const result = await res.json() as {
-        text?: string
-        segments?: { text: string; no_speech_prob?: number; avg_logprob?: number }[]
+      let result: InferenceResult
+      try {
+        result = await this.infer(wav, controller.signal)
+      } catch (err) {
+        if (controller.signal.aborted) return
+        // The server crashed or hangs. The audio is still here, so a late
+        // answer beats a lost question: bring the server back and ask again.
+        console.warn(`[whisper-server] /inference failed (${err instanceof Error ? err.message : String(err)}); retrying once`)
+        await this.recover(err instanceof Error && err.name === 'TimeoutError')
+        if (controller.signal.aborted) return
+        result = await this.infer(wav, controller.signal)
       }
       latencyTracer.markSttStage('T3')
       const segments = result.segments || []
@@ -538,16 +555,9 @@ export class WhisperServerProvider extends BaseSTTEngine {
         this.emit('transcript', text, shouldFinalize)
       }
     } catch (err) {
-      if (controller.signal.aborted) {
-        // Timeouts are logged; explicit cancels are silent (engine state already reset).
-        if (err instanceof Error && err.name === 'TimeoutError') {
-          console.warn(`[whisper-server] /inference timed out after ${this.inferenceTimeoutMs}ms; dropping segment`)
-        }
-      } else {
-        this.emit('error', err instanceof Error ? err : new Error(String(err)))
-      }
+      // Explicit cancels are silent (engine state already reset).
+      if (!controller.signal.aborted) this.emit('error', err instanceof Error ? err : new Error(String(err)))
     } finally {
-      clearTimeout(timer)
       // A cancelled/stale transcribe must not clobber a newer session's busy state.
       if (this.abortController === controller) {
         this.abortController = null
@@ -555,6 +565,35 @@ export class WhisperServerProvider extends BaseSTTEngine {
         this.flushPending(isFinal || this.finalizePending)
       }
     }
+  }
+
+  private async infer(wav: Buffer, cancelled: AbortSignal): Promise<InferenceResult> {
+    const form = new FormData()
+    form.append('file', new Blob([wav], { type: 'audio/wav' }), 'chunk.wav')
+    form.append('response_format', 'verbose_json')
+    if (this.config.initialPrompt) {
+      form.append('prompt', this.config.initialPrompt)
+    }
+
+    const res = await fetch(`${this.baseUrl}/inference`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.any([cancelled, AbortSignal.timeout(this.inferenceTimeoutMs)])
+    })
+    if (!res.ok) throw new Error(`whisper-server returned ${res.status}`)
+    return (await res.json()) as InferenceResult
+  }
+
+  /** Waits for a crashed server's respawn; a hung one is killed first. */
+  private async recover(hung: boolean): Promise<void> {
+    const proc = this.process
+    if (proc) {
+      // The failed request can arrive just before the exit event does.
+      const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()))
+      if (hung) proc.kill()
+      await Promise.race([exited, new Promise((r) => setTimeout(r, EXIT_WAIT_MS))])
+    }
+    await this.respawn
   }
 
   private pcmToWav(pcm: Buffer): Buffer {

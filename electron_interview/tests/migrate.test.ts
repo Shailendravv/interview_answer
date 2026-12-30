@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { runMigrations } from '../src/main/db/migrate'
 
-// better-sqlite3 is rebuilt for Electron's ABI, so it cannot load under plain
-// Node; a fake that records exec/pragma calls covers the runner's logic.
+// A fake that records exec/pragma calls covers the runner's logic.
 function fakeDb(startVersion: number, failOn?: string) {
   let version = startVersion
   const executed: string[] = []

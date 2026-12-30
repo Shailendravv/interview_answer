@@ -24,10 +24,10 @@
     "eval:stt": "node bench/run.mjs stt",
     "eval:e2e": "node bench/run.mjs e2e",
     "eval:audio": "node bench/scripts/make-synthetic-audio.mjs",
-    "postinstall": "electron-rebuild -f -w better-sqlite3"
+    "postinstall": "install-electron"
   },
   "dependencies": {
-    "better-sqlite3": "^12.11.1",
+    "better-sqlite3": "^13.2.0",
     "dotenv": "^17.4.2",
     "electron-log": "^5.4.4",
     "react-markdown": "^10.1.0",
@@ -38,7 +38,6 @@
   "devDependencies": {
     "@electron-toolkit/preload": "^3.0.1",
     "@electron-toolkit/utils": "^3.0.0",
-    "@electron/rebuild": "^4.2.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.14.0",
     "@types/react": "^18.3.3",
@@ -46,7 +45,7 @@
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.19",
-    "electron": "^31.0.0",
+    "electron": "^45.8.3",
     "electron-builder": "^26.15.3",
     "electron-vite": "^2.3.0",
     "postcss": "^8.4.38",

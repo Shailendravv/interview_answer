@@ -1,4 +1,4 @@
-import { OllamaService } from './OllamaService'
+import { OLLAMA_CONNECT_MS, OllamaService } from './OllamaService'
 import { OllamaProvider } from './OllamaProvider'
 import { ProviderChain, FallbackEvent } from './ProviderChain'
 import { GroqProvider } from './cloud/GroqProvider'
@@ -48,9 +48,9 @@ export class LlmOrchestrator {
     // selected but fails before streaming. High failure tolerance; generous
     // idle window because a cold model load can pause output for seconds.
     chain.addProvider(
-      new OllamaProvider(this.ollamaService, 'qwen2.5-coder:1.5b'),
+      new OllamaProvider(this.ollamaService),
       10,
-      10000,
+      OLLAMA_CONNECT_MS,
       30000
     )
     chain.on('fallback', (event: FallbackEvent) => {

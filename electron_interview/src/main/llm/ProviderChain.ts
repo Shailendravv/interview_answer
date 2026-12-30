@@ -78,9 +78,8 @@ export class ProviderChain extends LlmProvider {
       }
     }
 
-    if (available.length === 0) {
-      throw new Error('All providers in chain are open')
-    }
+    // Everything is on hold: trying the last resort beats refusing to answer.
+    if (available.length === 0) available.push(...this.providers.slice(-1))
 
     let lastError: Error | null = null
     for (let i = 0; i < available.length; i++) {

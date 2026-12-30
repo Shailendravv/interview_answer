@@ -67,6 +67,7 @@ function App(): JSX.Element {
   const startingRef = useRef(false);
   const recoveryCooldownRef = useRef(false);
   const recoveryAttemptsRef = useRef(0);
+  const lostDuringCooldownRef = useRef(false);
   const codingInputRef = useRef<HTMLTextAreaElement>(null);
 
   // Auto-grow the coding textarea to fit multi-line content (Shift+Enter)
@@ -203,6 +204,7 @@ function App(): JSX.Element {
     });
     api.on("answer:reset", () => {
       firstTokenSeenRef.current = false;
+      setGenerationError(null);
       resetAnswer();
     });
     api.on("answer:done", (data) => {
@@ -267,13 +269,23 @@ function App(): JSX.Element {
       setCaptureSource((e as CustomEvent<"system" | "mic">).detail);
     };
     window.addEventListener("audio:source", onAudioSource);
+    // Nothing is captured any more: end listening, which also enables Start.
+    const giveUp = (): void => {
+      setIsListening(false);
+      setCaptureSource(null);
+      setDeviceSwitchWarning(true);
+    };
     const onTrackLost = (): void => {
       if (!useAppStore.getState().isListening) return;
-      if (recoveryCooldownRef.current) return;
-      if (recoveryAttemptsRef.current >= 1) {
-        setDeviceSwitchWarning(true);
+      if (recoveryCooldownRef.current) {
+        lostDuringCooldownRef.current = true;
         return;
       }
+      if (recoveryAttemptsRef.current >= 1) {
+        giveUp();
+        return;
+      }
+      lostDuringCooldownRef.current = false;
       recoveryCooldownRef.current = true;
       recoveryAttemptsRef.current += 1;
       stopCapture();
@@ -291,16 +303,15 @@ function App(): JSX.Element {
                 setDeviceRecoveredNotice(true);
                 setTimeout(() => setDeviceRecoveredNotice(false), 4000);
               })
-              .catch(() => {
-                setAudioSilentWarning(true);
-              });
+              .catch(giveUp);
           } else {
-            setDeviceSwitchWarning(true);
+            giveUp();
           }
         })
         .finally(() => {
           setTimeout(() => {
             recoveryCooldownRef.current = false;
+            if (lostDuringCooldownRef.current) onTrackLost();
           }, 5000);
         });
     };
@@ -341,6 +352,7 @@ function App(): JSX.Element {
     window.api.send("audio:mute", false);
     window.api.send("session:start");
     setAudioSilentWarning(false);
+    setDeviceSwitchWarning(false);
     setCaptureSource(null);
     let started = false;
     try {
@@ -686,7 +698,7 @@ function App(): JSX.Element {
                         : "bg-white/10 text-gray-300 border-white/20 hover:bg-white/20"
                     }`}
                   >
-                    ollama/qwen
+                    ollama/granite
                   </button>
                   <button
                     onClick={() => setGenerationModel("groq")}

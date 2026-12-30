@@ -114,6 +114,25 @@ describe('Orchestrator understanding', () => {
     expect(requests).toHaveLength(1)
   })
 
+  it('answers questions that waited together, and a repeated one once', async () => {
+    const { orchestrator, requests, finish } = setup()
+    await orchestrator.startInterview()
+    const first = orchestrator.processTranscript('What is a closure?', 'stt')
+    await new Promise((r) => setTimeout(r, 5))
+    for (const q of ['What is the CAP theorem?', 'What is the CAP theorem?', 'What is Kubernetes used for?']) {
+      void orchestrator.processTranscript(q, 'stt')
+    }
+    await finish()
+    await first
+    await new Promise((r) => setTimeout(r, 5))
+    await finish()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(requests).toHaveLength(2)
+    const asked = requests[1].messages[requests[1].messages.length - 2].content
+    expect(asked).toContain('What is the CAP theorem? What is Kubernetes used for?')
+    expect(asked.match(/CAP theorem/g)).toHaveLength(1)
+  })
+
   it('chit-chat cannot replace a real question waiting in the queue', async () => {
     const { orchestrator, requests, finish } = setup()
     await orchestrator.startInterview()

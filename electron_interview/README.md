@@ -60,7 +60,7 @@ cp .env.example .env
 | `LLM_MAX_TOKENS` | No | `768` | Answer length cap sent to the model (Ollama and Groq) |
 | `LLM_TEMPERATURE` | No | `0.7` | Answer sampling temperature |
 | `LLM_GROUNDED_TEMPERATURE` | No | `0.3` | Temperature for answers built on a project's context (your own work: invented details cost most) |
-| `OLLAMA_NUM_CTX` | No | `8192` | Ollama context window for every request (Ollama 0.30 defaults to 32768, ~0.75 GB more VRAM) |
+| `OLLAMA_NUM_CTX` | No | `8192` | Ollama context window for every request (Ollama 0.30 defaults to 32768, ~2 GB more VRAM with Granite) |
 | `GROQ_API_KEY` | No | — | Groq API key (free tier) |
 | `GROQ_MODEL` | No | `qwen/qwen3.8-27b` | Groq model ID — **the single place to change** if Groq deprecates the model; no code edits needed. Qwen models are sent `reasoning_effort: none`. On a 429 (free tier: ~8K tokens/min) Groq is parked for its `Retry-After` and Ollama answers meanwhile |
 | `CEREBRAS_API_KEY` | No | — | Cerebras API key |
@@ -71,9 +71,9 @@ cp .env.example .env
 
 At minimum, no API keys are required — the app runs with:
 - **whisper.cpp** for STT (or browser mic capture via getUserMedia)
-- **Ollama** with `qwen2.5-coder:1.5b` for both routing and generation fallback
+- **Ollama** with `granite4.2:3b` for both routing and generation fallback
 
-For better quality generation, add at least one cloud provider API key. **Answer generation defaults to local Ollama** (`qwen2.5-coder:1.5b`). Use the model dropdown in the UI (bottom status bar) to switch answers to **Groq** (default model: `qwen/qwen3.8-27b`) when you want a bigger model for coding questions. Routing and project-doc retrieval always stay on local Ollama.
+For better quality generation, add at least one cloud provider API key. **Answer generation defaults to local Ollama** (`granite4.2:3b`). Use the model dropdown in the UI (bottom status bar) to switch answers to **Groq** (default model: `qwen/qwen3.8-27b`) when you want a bigger model for coding questions. Routing and project-doc retrieval always stay on local Ollama.
 
 > **Groq Qwen 3.6 27B**: free on the Groq free plan (no credit card), rate-limited to 30 RPM / 1K req/day / 200K tokens/day. It is a **preview** model — if Groq deprecates it, just update `GROQ_MODEL` in `.env` and restart.
 
@@ -86,10 +86,10 @@ For better quality generation, add at least one cloud provider API key. **Answer
 Required models (auto-pulled on first run):
 
 ```bash
-ollama pull qwen2.5-coder:1.5b
+ollama pull granite4.2:3b
 ```
 
-Ensure the Ollama service is running:
+The app starts its own copy of Ollama (port 11435) with the installed models, so nothing has to be running. To use Ollama yourself:
 
 ```bash
 ollama serve
@@ -169,7 +169,7 @@ If no binary or model is found, whisper is automatically skipped — no crash.
 
 **Packaged builds** ship `config/app.env` (secret-free defaults) as `resources/.env`. Put API keys and personal overrides in `%APPDATA%\<app>\.env`; they override the bundled defaults key by key.
 
-> **VRAM note**: `ggml-small.en` (~240 MB) + Ollama `qwen2.5-coder:1.5b` (~1.2 GB) fit on 4 GB VRAM. If you hit OOM, switch to `ggml-base.en.bin` (lighter, faster).
+> **VRAM note**: `ggml-small.en` (~240 MB) + Ollama `granite4.2:3b` (~2.8 GB) fit on 4 GB VRAM. The app loads the whole model on the GPU; if that fails, Ollama splits it between GPU and CPU (slower). If you hit OOM, switch to `ggml-base.en.bin` (lighter, faster).
 
 ### Option 2: Deepgram (Cloud, instant setup)
 
@@ -279,7 +279,7 @@ npm run typecheck
 
 ### Key Design Decisions
 
-- **Router always local**: `qwen2.5-coder:1.5b` via Ollama, <80ms, no network dependency
+- **Router always local**: `granite4.2:3b` via Ollama, no network dependency
 - **Generation fallback chain**: Free cloud providers (6) tried in order; local Ollama is the backstop
 - **Circuit breaker per provider**: After 3 failures, provider is skipped for 5 minutes (auto-reset)
 - **Cache-first**: Semantic cosine similarity >0.92 returns instantly, bypasses LLM
@@ -340,7 +340,7 @@ npm run typecheck
 ## Troubleshooting
 
 ### "Ollama is not running"
-Ensure Ollama is installed and running: `ollama serve`. The app tries to auto-start it, but on Windows you may need to start it manually.
+The app starts its own Ollama on port 11435 and stops it on exit. If that fails, it uses the one on port 11434, so check that Ollama is installed and running: `ollama serve`. On that one, long sessions use more RAM: Ollama keeps up to 8 GB of old prompts unless it was started with `LLAMA_ARG_CACHE_RAM=0`.
 
 ### "No API keys configured"
 The app falls back to local Ollama for generation. For better results, add at least one cloud provider API key.
@@ -351,7 +351,7 @@ The app falls back to local Ollama for generation. For better results, add at le
 - The app uses browser `getUserMedia` API — check Electron's media permissions
 
 ### "Build errors with better-sqlite3"
-If `better-sqlite3` fails to compile, install build tools:
+It ships ready-made binaries for Windows, macOS and Linux (x64, arm64), so it is normally not compiled. On another platform, install build tools:
 ```bash
 npm install -g windows-build-tools  # Windows
 # or

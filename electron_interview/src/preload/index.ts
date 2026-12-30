@@ -16,6 +16,7 @@ const TO_RENDERER = [
   IPC.PROJECTS_UPDATED,
   IPC.LATENCY_REPORT
 ] as const
+const INVOKE = [IPC.HISTORY_LOAD, IPC.GET_APP_CONFIG, IPC.WINDOW_GET_STATE, IPC.PROJECTS_LIST, IPC.PROJECTS_OPEN, IPC.LATENCY_UI] as const
 
 const api = {
   send(channel: string, ...args: unknown[]): void {
@@ -31,6 +32,9 @@ const api = {
   },
 
   invoke(channel: string, ...args: unknown[]): Promise<unknown> {
+    if (!(INVOKE as readonly string[]).includes(channel)) {
+      return Promise.reject(new Error(`Channel not allowed: ${channel}`))
+    }
     return ipcRenderer.invoke(channel, ...args)
   },
 

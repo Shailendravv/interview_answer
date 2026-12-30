@@ -28,9 +28,9 @@ export interface TappedCall {
 }
 
 function classify(url: string): TappedCall['kind'] | null {
-  if (url.includes(':11434/api/chat')) return 'ollama-chat'
-  if (url.includes(':11434/api/generate')) return 'ollama-generate'
-  if (url.includes(':11434/')) return 'ollama-other'
+  if (/:1143[45]\/api\/chat/.test(url)) return 'ollama-chat'
+  if (/:1143[45]\/api\/generate/.test(url)) return 'ollama-generate'
+  if (/:1143[45]\//.test(url)) return 'ollama-other'
   if (url.endsWith('/inference')) return 'whisper-inference'
   if (url.endsWith('/chat/completions')) return 'cloud-chat'
   return null

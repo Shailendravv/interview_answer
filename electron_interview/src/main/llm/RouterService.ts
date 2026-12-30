@@ -1,4 +1,5 @@
 import { OllamaProvider } from './OllamaProvider'
+import { OLLAMA_MODEL } from './OllamaService'
 import { ProjectDetectionEntry, scoreDetection } from '../docs/detection'
 
 export interface RouterOutput {
@@ -104,7 +105,7 @@ export class RouterService {
     options: { llmEnabled?: boolean } = {}
   ) {
     this.router = router
-    // The LLM classifier (the router provider's model, qwen2.5-coder:1.5b) costs a full local roundtrip on the hot path;
+    // The LLM classifier (the router provider's model) costs a full local roundtrip on the hot path;
     // deterministic routing (fastRoute/OOP/regex) covers typical phrasing, so
     // the classifier is opt-in via ROUTER_LLM_ENABLED=1.
     this.llmEnabled = options.llmEnabled ?? false
@@ -213,9 +214,7 @@ export class RouterService {
 
   private async llmRoute(transcript: string): Promise<RouterOutput> {
     const req = {
-      // OllamaProvider always runs its own configured model (1.5b); this used
-      // to say 0.5b, a model that is never pulled and never ran.
-      model: 'qwen2.5-coder:1.5b',
+      model: OLLAMA_MODEL,
       messages: [{ role: 'user', content: buildRouterPrompt() + '\n' + transcript }],
       stream: false,
       maxTokens: 150,

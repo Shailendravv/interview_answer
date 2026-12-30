@@ -21,8 +21,8 @@ export interface AnswerPath {
 const OLLAMA = 'http://127.0.0.1:11434'
 
 /**
- * The app's OllamaService.start() spawns `ollama serve` when Ollama is not
- * already up. The harness must never do that, so it only proceeds against an already-running Ollama.
+ * Version and models of the user's Ollama. The answers themselves come from the
+ * app's own server (OllamaService), which uses the same install and model files.
  */
 export async function ollamaPreflight(): Promise<{ ok: boolean; version?: string; models?: string[]; reason?: string }> {
   try {
@@ -80,6 +80,7 @@ export async function createAnswerPath(mode: 'real' | 'fake-llm'): Promise<Answe
     requests,
     dispose: () => {
       orchestrator.destroy()
+      llm.stop()
       catalog.destroy()
     }
   }

@@ -183,6 +183,11 @@ describe('utterance continuation', () => {
 
     // The follow-on segment is filtered out as non-speech and never
     // transcribes; the question must not be stranded.
+    workerMessage(service, {
+      type: 'segment',
+      data: new Int16Array(1600).buffer,
+      meta: { durationMs: 100, trailingSilenceMs: 350, reason: 'silence' }
+    })
     vi.advanceTimersByTime(4001)
     expect(fired).toEqual(['What is a closure'])
     expect(fired).toHaveLength(1)
@@ -269,6 +274,46 @@ describe('utterance continuation', () => {
     }
     // At most the latest utterance (one 32 KB segment) may still be referenced.
     expect(retainedBytes).toBeLessThanOrEqual(32000)
+  })
+
+  function speak(seconds: number): void {
+    workerMessage(service, { type: 'speech-start' })
+    vi.advanceTimersByTime(seconds * 1000)
+    workerMessage(service, {
+      type: 'segment',
+      data: new Int16Array(16000 * seconds).buffer,
+      meta: { durationMs: seconds * 1000, trailingSilenceMs: 350, reason: 'silence' }
+    })
+  }
+
+  it('keeps holding while the speaker talks for longer than the hold timeout', () => {
+    speak(2)
+    emitTranscript('Tell me about a conflict.')
+    speak(5)
+    expect(fired).toEqual([])
+    vi.advanceTimersByTime(300)
+    emitTranscript('Tell me about a conflict. Explain SQL and NoSQL.')
+    vi.advanceTimersByTime(900)
+    expect(fired).toEqual(['Tell me about a conflict. Explain SQL and NoSQL.'])
+  })
+
+  it('keeps the start of a question too long to transcribe in one piece', () => {
+    speak(5)
+    emitTranscript('First part.')
+    speak(4) // 9 s no longer fits one request: transcribed alone
+    emitTranscript('Second part.')
+    speak(3) // joined with the second part only
+    emitTranscript('Second part. Third part.')
+    vi.advanceTimersByTime(900)
+    expect(fired).toEqual(['First part. Second part. Third part.'])
+  })
+
+  it('releases a held question when noise keeps the speech detector busy', () => {
+    speak(2)
+    emitTranscript('What is Docker?')
+    workerMessage(service, { type: 'speech-start' })
+    vi.advanceTimersByTime(20000)
+    expect(fired).toEqual(['What is Docker?'])
   })
 
   it('does not treat a cap split as the speaker stopping', () => {

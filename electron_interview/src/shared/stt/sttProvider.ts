@@ -1,5 +1,8 @@
 import { EventEmitter } from 'events'
 
+/** The engine cannot come back by itself; move on without waiting for more failures. */
+export class EngineGoneError extends Error {}
+
 export interface STTEngine {
   readonly name: string
   start(): Promise<void>

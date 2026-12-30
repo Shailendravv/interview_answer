@@ -186,7 +186,7 @@ function resolveWhisperPaths(): WhisperPaths {
 
 const DEEPGRAM_API_KEY = process.env.DEEPGRAM_API_KEY || "";
 const STT_MODE = process.env.STT_MODE || "whisper";
-// Electron 31 supports loopback (system) audio capture on Windows only.
+// This app uses loopback (system) audio capture on Windows only.
 const LOOPBACK_SUPPORTED = process.platform === "win32";
 // Without loopback the mic is the only audio path, so default the fallback on.
 const MIC_FALLBACK_ENABLED =
@@ -315,13 +315,6 @@ ipcMain.on("history:append", (_event, qa: unknown) => {
 ipcMain.handle("history:load", async () => {
   return historyService.load();
 });
-ipcMain.handle("desktop:sources", async () => {
-  const sources = await desktopCapturer.getSources({
-    types: ["screen"],
-    thumbnailSize: { width: 0, height: 0 },
-  });
-  return sources.map((s) => ({ id: s.id, name: s.name }));
-});
 ipcMain.handle("app:config", () => ({
   micFallbackEnabled: MIC_FALLBACK_ENABLED,
   groqModel: process.env.GROQ_MODEL || "qwen/qwen3.8-27b",
@@ -412,7 +405,6 @@ async function createWindow(): Promise<void> {
     icon: join(__dirname, "../../build/app-icon.png"),
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
-      sandbox: false,
       backgroundThrottling: false,
     },
   });

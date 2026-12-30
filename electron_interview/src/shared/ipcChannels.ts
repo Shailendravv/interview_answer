@@ -29,9 +29,6 @@ export const IPC = {
   // Session history (renderer invoke → main)
   HISTORY_LOAD: 'history:load',
 
-  // Desktop sources (renderer invoke → main)
-  GET_DESKTOP_SOURCES: 'desktop:sources',
-
   // App config (renderer invoke → main)
   GET_APP_CONFIG: 'app:config',
 

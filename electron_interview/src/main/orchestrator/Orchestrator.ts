@@ -50,7 +50,7 @@ export class Orchestrator {
   private isProcessing = false
   private currentAbort: AbortController | null = null
   private lastProcessedTranscript: string | null = null
-  /** Single slot; a newer spoken question supersedes an older queued one. */
+  /** Spoken questions waiting for the current answer; they are answered together. */
   private queuedTranscript: string | null = null
   private tokenBatcher = new TokenBatcher()
   private generationCounter = 0
@@ -128,8 +128,8 @@ export class Orchestrator {
     const normalized = transcript.trim().toLowerCase()
 
     // Spoken remarks with nothing to answer ("Okay, great.") are dropped here,
-    // before the queue: in the single queue slot they would otherwise replace
-    // a real question waiting behind the current answer. Typed input is
+    // before the queue: they would otherwise be answered together with a real
+    // question waiting behind the current answer. Typed input is
     // always answered -- the user typed it on purpose.
     if (source === 'stt' && isChitChat(transcript)) {
       console.log('[route-skip] chit-chat', sttDebugEnabled() ? JSON.stringify({ transcript: transcript.slice(0, 80) }) : '')
@@ -148,7 +148,10 @@ export class Orchestrator {
     // current answer finishes. Typed input still pre-empts, because a person
     // typing is deliberately overriding what is on screen.
     if (this.isProcessing && source === 'stt') {
-      this.queuedTranscript = transcript
+      // Joined, so three quick questions do not lose the middle one. A repeated
+      // question replaces itself.
+      const waiting = this.queuedTranscript
+      this.queuedTranscript = waiting && !isSimilarTranscript(waiting, transcript) ? `${waiting} ${transcript}` : transcript
       return
     }
 
@@ -364,7 +367,7 @@ export class Orchestrator {
     })()
   }
 
-  /** Runs a question that arrived while an answer was still streaming. */
+  /** Runs the questions that arrived while an answer was still streaming. */
   private drainQueuedTranscript(): void {
     const queued = this.queuedTranscript
     this.queuedTranscript = null

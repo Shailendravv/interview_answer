@@ -6,13 +6,16 @@ directories:
 files:
   - out/**
   - resources/tray-icon.png
-  # better-sqlite3's C sources; only its compiled .node file is used.
+  # better-sqlite3's C sources and its binaries for other platforms.
   - "!**/node_modules/better-sqlite3/{deps,src}/**"
+  - "!**/node_modules/better-sqlite3/prebuilds/!(${platform}-${arch}).node"
+  - "!**/node_modules/node-addon-api/**"
 electronLanguages: [en-US]
 asar: true
 asarUnpack:
   - "**/node_modules/better-sqlite3/**"
-npmRebuild: true
+# better-sqlite3 ships a binary that runs on any Electron version.
+npmRebuild: false
 # Shared resources. Platform sections below append their own whisper binaries.
 extraResources:
   - from: config/app.env

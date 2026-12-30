@@ -1,14 +1,42 @@
-import { spawn, spawnSync, ChildProcess } from 'child_process'
+import { execFile, spawn, spawnSync, ChildProcess } from 'child_process'
 import { createIdleAbortSignal } from './idleSignal'
+
+/** The local model for answers, summaries and the optional LLM router. */
+export const OLLAMA_MODEL = 'granite4.2:3b'
 
 /**
  * Context window every request to a generation model uses. Ollama 0.30
- * defaults to 32768, which loads qwen2.5-coder:1.5b at 2.1 GB of VRAM; 8192
- * needs 1.36 GB (measured) and still fits the largest prompt seen in the
- * bench/ answer suite (1,879 tokens) several times over. Every request to the
- * same model must use the same value -- a different num_ctx forces a reload.
+ * defaults to 32768, which overfills a 4 GB GPU with granite4.2:3b; 8192 needs
+ * 2.84 GB (measured) and leaves room for the longest prompt ContextService
+ * builds. Every request to the same model must use the same value -- a
+ * different num_ctx forces a reload.
  */
 export const OLLAMA_NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || 8192
+
+// "Every layer". Ollama's own estimate leaves part of granite4.2:3b on the CPU
+// of a 4 GB GPU: 22 tokens/s instead of 60 (measured), though it fits.
+const ALL_GPU_LAYERS = 99
+
+// The app runs its own Ollama next to the user's, because only the server's
+// environment can turn off llama-server's copy of old prompts in RAM. That
+// copy grew ~125 MB per question up to 8 GB: after 15 minutes of back-to-back
+// questions a 16 GB PC had 0.3 GB left. Model files are shared.
+const OWN_URL = 'http://127.0.0.1:11435'
+const SHARED_URL = 'http://127.0.0.1:11434'
+
+/**
+ * Wait for the first response bytes. A question asked right after launch waits
+ * for the model load (11 s measured), or for a failed GPU load (15 s) + retry.
+ */
+export const OLLAMA_CONNECT_MS = 60000
+
+// Once the model has answered it stays loaded; only a reload after a crash
+// (6 s measured) is this slow. Longer means Ollama hangs, and every following
+// question waits behind this one.
+const OLLAMA_LOADED_CONNECT_MS = 20000
+
+// Silence allowed while downloading a model; checking a 2 GB file is silent too.
+const PULL_STALL_MS = 300000
 
 export interface OllamaGenerationOptions {
   /** Max tokens to generate. Without it Ollama runs until the context fills. */
@@ -42,18 +70,27 @@ function stripUndefined(options?: OllamaGenerationOptions): OllamaGenerationOpti
 
 export class OllamaService {
   private process: ChildProcess | null = null
-  private baseUrl = 'http://127.0.0.1:11434'
+  private baseUrl = OWN_URL
   private ready = false
   private models: Map<string, boolean> = new Map()
+  private forceGpu = true
+  private orphansKilled: Promise<void> = Promise.resolve()
 
-  constructor(private modelNames: string[] = ['qwen2.5-coder:1.5b']) {}
+  constructor(private modelNames: string[] = [OLLAMA_MODEL]) {}
 
   async start(): Promise<void> {
-    if (await this.isOllamaRunning()) {
-      this.ready = true
-    } else {
-      await this.spawnOllama()
+    try {
+      // Already up only if an earlier run of the app was killed.
+      if (!(await this.isOllamaRunning())) await this.spawnOllama()
+      if (await this.onlySharedHasModels()) throw new Error('its models are in another folder')
+    } catch (err) {
+      if (!(await this.isOllamaRunning(SHARED_URL))) throw err
+      console.warn('[ollama] using the Ollama that is already running:', err)
+      this.stop()
+      this.baseUrl = SHARED_URL
     }
+    this.ready = true
+    if (this.baseUrl === OWN_URL) await this.unloadShared()
 
     for (const model of this.modelNames) {
       await this.ensureModel(model)
@@ -62,22 +99,56 @@ export class OllamaService {
     this.preloadModels()
   }
 
-  private async isOllamaRunning(): Promise<boolean> {
+  private async isOllamaRunning(url = this.baseUrl): Promise<boolean> {
+    return (await this.listModels(url, 'tags')) !== null
+  }
+
+  /** Installed ('tags') or loaded ('ps') models; null when nothing answers. */
+  private async listModels(url: string, kind: 'tags' | 'ps'): Promise<string[] | null> {
     try {
-      const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(2000) })
-      return res.ok
+      const res = await fetch(`${url}/api/${kind}`, { signal: AbortSignal.timeout(2000) })
+      if (!res.ok) return null
+      return ((await res.json()) as { models?: { name: string }[] }).models?.map((m) => m.name) ?? []
     } catch {
-      return false
+      return null
+    }
+  }
+
+  /** A model folder chosen in Ollama's own settings is unknown to our server. */
+  private async onlySharedHasModels(): Promise<boolean> {
+    const own = (await this.listModels(OWN_URL, 'tags')) ?? []
+    if (this.modelNames.every((m) => own.includes(m))) return false
+    const shared = (await this.listModels(SHARED_URL, 'tags')) ?? []
+    return this.modelNames.every((m) => shared.includes(m))
+  }
+
+  /** The user's Ollama may hold our model in GPU memory; it does not fit twice. */
+  private async unloadShared(): Promise<void> {
+    for (const model of (await this.listModels(SHARED_URL, 'ps')) ?? []) {
+      if (!this.modelNames.includes(model)) continue
+      await fetch(`${SHARED_URL}/api/generate`, {
+        method: 'POST',
+        body: JSON.stringify({ model, keep_alive: 0 }),
+        signal: AbortSignal.timeout(5000)
+      }).catch(() => {})
     }
   }
 
   private spawnOllama(): Promise<void> {
     return new Promise((resolve, reject) => {
       const cmd = process.platform === 'win32' ? 'ollama.exe' : 'ollama'
-      this.process = spawn(cmd, ['serve'], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env }
+      const proc = spawn(cmd, ['serve'], {
+        stdio: 'ignore', // an unread pipe blocks Ollama once it is full
+        windowsHide: true,
+        env: {
+          ...process.env,
+          OLLAMA_HOST: new URL(this.baseUrl).host,
+          OLLAMA_NOPRUNE: '1', // never delete model files the user's Ollama is downloading
+          LLAMA_ARG_CACHE_RAM: '0'
+        }
       })
+
+      this.process = proc
 
       let settled = false
       const succeed = (): void => {
@@ -93,12 +164,16 @@ export class OllamaService {
         reject(new Error(message))
       }
 
-      this.process.on('error', (err) => {
+      proc.on('error', (err) => {
         fail(`Failed to start Ollama: ${err.message}`)
       })
 
-      this.process.on('exit', (code) => {
-        this.ready = false
+      proc.on('exit', (code) => {
+        if (this.process === proc) {
+          this.ready = false
+          this.process = null
+          this.orphansKilled = this.killOrphans(proc.pid)
+        }
         if (code !== 0) {
           fail(`Ollama exited with code ${code}`)
         }
@@ -145,31 +220,39 @@ export class OllamaService {
   }
 
   private async pullModel(model: string): Promise<void> {
-    const res = await fetch(`${this.baseUrl}/api/pull`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: model, stream: false }),
-      signal: AbortSignal.timeout(300000)
-    })
+    // Streamed, so a slow download only fails when it stops making progress.
+    const idle = createIdleAbortSignal(PULL_STALL_MS, PULL_STALL_MS)
+    try {
+      const res = await fetch(`${this.baseUrl}/api/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: model, stream: true }),
+        signal: idle.signal
+      })
+      if (!res.ok || !res.body) throw new Error(`Failed to pull model ${model}: ${res.status}`)
 
-    if (!res.ok) throw new Error(`Failed to pull model ${model}: ${res.status}`)
+      // Failures arrive as an {"error"} line in a 200 response; success is the last line.
+      const decoder = new TextDecoder()
+      let tail = ''
+      for await (const chunk of res.body) {
+        idle.progress()
+        // Keep the last full line plus whatever has arrived of the next one.
+        tail = (tail + decoder.decode(chunk, { stream: true })).split('\n').slice(-2).join('\n')
+      }
+      const last = JSON.parse(tail.trim().split('\n').pop() || '{}') as { status?: string; error?: string }
+      if (last.status !== 'success') throw new Error(`Failed to pull model ${model}: ${last.error ?? 'download ended early'}`)
+    } finally {
+      idle.dispose()
+    }
   }
 
   private async preloadModels(): Promise<void> {
     for (const model of this.modelNames) {
       try {
-        const res = await fetch(`${this.baseUrl}/api/generate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          // Same num_ctx as real requests, or the first question reloads the model.
-          body: JSON.stringify({ model, prompt: 'Hello', stream: false, keep_alive: -1, options: { num_ctx: OLLAMA_NUM_CTX, num_predict: 1 } }),
-          signal: AbortSignal.timeout(120000)
-        })
-
-        if (res.ok) {
-          this.models.set(model, true)
-          console.log(`Model ${model} preloaded into VRAM`)
-        }
+        const { response, dispose } = await this.generate(model, 'Hello', false, undefined, { connectMs: 120000, idleMs: 120000 }, { num_predict: 1 })
+        dispose()
+        if (response.ok) console.log(`Model ${model} preloaded into VRAM`)
+        else console.warn(`Model ${model} failed to preload: ${response.status}`)
       } catch (err) {
         console.warn(`Model ${model} not yet loaded (will load on first use):`, err)
       }
@@ -221,15 +304,20 @@ export class OllamaService {
     payload: Record<string, unknown>,
     signal?: AbortSignal,
     timeouts?: { connectMs: number; idleMs: number },
-    options?: OllamaGenerationOptions
+    options?: OllamaGenerationOptions,
+    isRetry = false
   ): Promise<OllamaStream> {
-    const connectMs = timeouts?.connectMs ?? 10000
+    const maxConnectMs = timeouts?.connectMs ?? OLLAMA_CONNECT_MS
+    const connectMs = this.isModelLoaded(String(payload.model)) ? Math.min(maxConnectMs, OLLAMA_LOADED_CONNECT_MS) : maxConnectMs
     const idleMs = timeouts?.idleMs ?? 30000
     const idle = createIdleAbortSignal(connectMs, idleMs, signal)
+    const forced = this.forceGpu
     const body = {
       ...payload,
+      // Granite reasons out loud first by default, which delays the answer by seconds.
+      think: false,
       keep_alive: -1,
-      options: { num_ctx: OLLAMA_NUM_CTX, ...stripUndefined(options) }
+      options: { num_ctx: OLLAMA_NUM_CTX, ...(forced && { num_gpu: ALL_GPU_LAYERS }), ...stripUndefined(options) }
     }
 
     try {
@@ -239,6 +327,16 @@ export class OllamaService {
         body: JSON.stringify(body),
         signal: idle.signal
       })
+      if (forced && res.status >= 500) {
+        idle.dispose()
+        const reason = (await res.text()).slice(0, 200)
+        // Too little GPU memory for the whole model: let Ollama split it. A
+        // one-off crash gets a second try first, because splitting is slow and
+        // lasts until the app restarts.
+        this.forceGpu = !isRetry && !/memory/i.test(reason)
+        console.warn(`[ollama] request failed (${reason}); retrying with ${this.forceGpu ? 'the full GPU' : 'automatic GPU layers'}`)
+        return this.streamRequest(url, payload, signal, timeouts, options, true)
+      }
       if (res.ok) {
         this.models.set(String(payload.model), true)
       }
@@ -248,6 +346,14 @@ export class OllamaService {
       idle.dispose()
       if (err instanceof DOMException && err.name === 'TimeoutError') {
         throw new Error(`Ollama stream stalled at ${url} (${connectMs}/${idleMs}ms connect/idle)`)
+      }
+      if (!isRetry && !signal?.aborted && (err as { cause?: { code?: string } }).cause?.code === 'ECONNREFUSED') {
+        // Ollama quit during the session. The retry reports it if this fails.
+        this.models.set(String(payload.model), false)
+        console.warn('[ollama] not running; starting it')
+        await this.orphansKilled
+        if (!(await this.isOllamaRunning())) await this.spawnOllama().catch(() => {})
+        return this.streamRequest(url, payload, signal, timeouts, options, true)
       }
       throw err
     }
@@ -264,6 +370,17 @@ export class OllamaService {
     } catch {
       return { ok: false, models: [] }
     }
+  }
+
+  /** Windows keeps llama-server, with the model in GPU memory, when its Ollama dies. */
+  private killOrphans(pid: number | undefined): Promise<void> {
+    if (process.platform !== 'win32' || !pid) return Promise.resolve()
+    const script =
+      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='llama-server.exe'" | ` +
+      'ForEach-Object { Stop-Process -Force -Id $_.ProcessId }'
+    return new Promise((resolve) => {
+      execFile('powershell.exe', ['-NoProfile', '-Command', script], { windowsHide: true, timeout: 10000 }, () => resolve())
+    })
   }
 
   /** Stops Ollama only if this app started it. */

@@ -1,10 +1,10 @@
 import { EventEmitter } from 'events'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn() }))
+const mocks = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn(), execFile: vi.fn() }))
 vi.mock('child_process', () => mocks)
 
-import { OllamaService } from '../src/main/llm/OllamaService'
+import { OLLAMA_MODEL, OllamaService } from '../src/main/llm/OllamaService'
 
 describe('OllamaService process ownership', () => {
   const realFetch = global.fetch
@@ -22,15 +22,17 @@ describe('OllamaService process ownership', () => {
   function fakeOllama(up: () => boolean): void {
     global.fetch = vi.fn(async () => {
       if (!up()) throw new Error('ECONNREFUSED')
-      return new Response(JSON.stringify({ models: [{ name: 'qwen2.5-coder:1.5b' }] }))
+      return new Response(JSON.stringify({ models: [{ name: OLLAMA_MODEL }] }))
     }) as never
   }
 
-  it('starts Ollama without touching other processes, and stops what it started', async () => {
+  it('runs its own Ollama without touching other processes, and stops what it started', async () => {
     fakeOllama(() => mocks.spawn.mock.calls.length > 0)
     const service = new OllamaService()
     await service.start()
     expect(mocks.spawn.mock.calls.map((c) => c[1])).toEqual([['serve']])
+    // Without this the model process keeps up to 8 GB of old prompts in RAM.
+    expect(mocks.spawn.mock.calls[0][2].env).toMatchObject({ OLLAMA_HOST: '127.0.0.1:11435', LLAMA_ARG_CACHE_RAM: '0' })
 
     service.stop()
     if (process.platform === 'win32') {
@@ -40,13 +42,106 @@ describe('OllamaService process ownership', () => {
     }
   })
 
-  it('leaves an Ollama that was already running alone', async () => {
-    fakeOllama(() => true)
+  it.runIf(process.platform === 'win32')('removes the model process a crashed Ollama leaves behind', async () => {
+    fakeOllama(() => mocks.spawn.mock.calls.length > 0)
     const service = new OllamaService()
     await service.start()
+    mocks.spawn.mock.results[0].value.emit('exit', 1)
+    expect(String(mocks.execFile.mock.calls[0][1])).toContain('ParentProcessId=4321')
+  })
+
+  it('falls back to a running Ollama when it cannot start its own, and leaves that one alone', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mocks.spawn.mockImplementation(() => {
+      const proc = Object.assign(new EventEmitter(), { pid: undefined, kill })
+      setTimeout(() => proc.emit('error', new Error('ENOENT')), 0)
+      return proc
+    })
+    global.fetch = vi.fn(async (url: unknown) => {
+      if (!String(url).includes(':11434')) throw new Error('ECONNREFUSED')
+      return new Response(JSON.stringify({ models: [{ name: OLLAMA_MODEL }] }))
+    }) as never
+    const service = new OllamaService()
+    await service.start()
+    expect(service.getBaseUrl()).toBe('http://127.0.0.1:11434')
+    expect(service.isReady()).toBe(true)
     service.stop()
-    expect(mocks.spawn).not.toHaveBeenCalled()
     expect(mocks.spawnSync).not.toHaveBeenCalled()
-    expect(kill).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('uses the running Ollama when only that one has the model', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    global.fetch = vi.fn(async (url: unknown) => {
+      const shared = String(url).includes(':11434')
+      if (!shared && mocks.spawn.mock.calls.length === 0) throw new Error('ECONNREFUSED')
+      return new Response(JSON.stringify({ models: shared ? [{ name: OLLAMA_MODEL }] : [] }))
+    }) as never
+    const service = new OllamaService()
+    await service.start()
+    expect(service.getBaseUrl()).toBe('http://127.0.0.1:11434')
+    warn.mockRestore()
+  })
+
+  it.each([
+    ['{"status":"success"}', undefined],
+    ['{"error":"no space left"}', 'no space left']
+  ])('reads the result of a streamed model download: %s', async (lastLine, failure) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const chunks = ['{"status":"pulling manifest"}\n', '{"status":"veri', 'fying"}\n', `${lastLine}\n`]
+    global.fetch = vi.fn(async (url: unknown) =>
+      String(url).endsWith('/api/pull')
+        ? new Response(new ReadableStream({
+            start(c) {
+              for (const chunk of chunks) c.enqueue(new TextEncoder().encode(chunk))
+              c.close()
+            }
+          }))
+        : new Response(JSON.stringify({ models: [] }))
+    ) as never
+    await new OllamaService().start()
+    if (failure) expect(String(error.mock.calls[0]?.[1])).toContain(failure)
+    else expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
+  })
+
+  it('retries without forcing the GPU when the model does not fit, and stays that way', async () => {
+    const sent: { think: boolean; options: { num_gpu?: number } }[] = []
+    global.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      sent.push(body)
+      return body.options.num_gpu ? new Response('out of memory', { status: 500 }) : new Response('{}')
+    }) as never
+    const service = new OllamaService()
+    for (let i = 0; i < 2; i++) {
+      const { response, dispose } = await service.generate(OLLAMA_MODEL, 'q')
+      dispose()
+      expect(response.ok).toBe(true)
+    }
+    expect(sent.map((b) => b.options.num_gpu)).toEqual([99, undefined, undefined])
+    expect(sent.every((b) => b.think === false)).toBe(true)
+  })
+
+  it('retries a one-off model crash without giving up the full GPU', async () => {
+    const layers: (number | undefined)[] = []
+    global.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      layers.push(JSON.parse(String(init?.body)).options.num_gpu)
+      return layers.length === 1 ? new Response('model runner has unexpectedly stopped', { status: 500 }) : new Response('{}')
+    }) as never
+    const { response, dispose } = await new OllamaService().generate(OLLAMA_MODEL, 'q')
+    dispose()
+    expect(response.ok).toBe(true)
+    expect(layers).toEqual([99, 99])
+  })
+
+  it('starts Ollama again when it quit during the session', async () => {
+    global.fetch = vi.fn(async () => {
+      if (mocks.spawn.mock.calls.length === 0) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+      return new Response('{}')
+    }) as never
+    const { response, dispose } = await new OllamaService().generate(OLLAMA_MODEL, 'q')
+    dispose()
+    expect(response.ok).toBe(true)
+    expect(mocks.spawn).toHaveBeenCalledTimes(1)
   })
 })

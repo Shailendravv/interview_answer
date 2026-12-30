@@ -50,11 +50,11 @@ describe('OllamaProvider', () => {
       return new Response(s.body, { status: 200 })
     }) as typeof fetch
 
-    const provider = new OllamaProvider(new OllamaService(), 'qwen2.5-coder:1.5b')
+    const provider = new OllamaProvider(new OllamaService())
     const text = await collect(provider.generate({ model: 'general', messages, maxTokens: 512, temperature: 0.3 }))
 
     expect(text).toBe('hi')
-    expect(sent!.options).toEqual({ num_ctx: OLLAMA_NUM_CTX, num_predict: 512, temperature: 0.3 })
+    expect(sent!.options).toEqual({ num_ctx: OLLAMA_NUM_CTX, num_gpu: 99, num_predict: 512, temperature: 0.3 })
   })
 
   it('times out a stream that stalls after the first tokens', async () => {

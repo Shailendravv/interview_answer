@@ -1,7 +1,7 @@
 // Interviewer remarks that carry nothing to answer. Every committed transcript
 // used to be answered -- "Okay, great." replaced the answer the candidate was
-// reading, and could even supersede a real question waiting in the
-// single-slot queue. Patterns match the WHOLE utterance and are deliberately
+// reading, and would be mixed into a real question waiting behind the
+// current answer. Patterns match the WHOLE utterance and are deliberately
 // narrow: answering a stray remark is a nuisance, dropping a real question is
 // a failure, so anything with more content ("Okay, so what is a closure?")
 // falls through.

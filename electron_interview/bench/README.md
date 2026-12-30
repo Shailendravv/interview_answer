@@ -59,7 +59,7 @@ Each run writes `bench/results/<timestamp>_<suite>/` (git-ignored):
 answers `answers-for-review.md`.
 
 Suites run under Electron's Node (`bench/run.mjs` sets `ELECTRON_RUN_AS_NODE=1`)
-because `better-sqlite3` is built for Electron's ABI.
+so they run on the same Node version and native modules as the app.
 
 ## Adding real recordings
 

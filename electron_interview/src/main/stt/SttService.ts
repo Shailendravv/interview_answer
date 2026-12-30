@@ -1,6 +1,6 @@
 import { existsSync } from 'fs'
 import { basename } from 'path'
-import { STTEngine } from '../../shared/stt/sttProvider'
+import { EngineGoneError, STTEngine } from '../../shared/stt/sttProvider'
 import { EventEmitter } from 'events'
 import { WhisperProvider } from './WhisperProvider'
 import { WhisperServerProvider } from './WhisperServerProvider'
@@ -79,6 +79,8 @@ export class FallbackSTTEngine extends EventEmitter implements STTEngine {
 
   async start(): Promise<void> {
     this.isActive = true
+    // Every engine failed earlier: a new Start tries them all again.
+    if (this.currentIndex >= this.engines.length) this.currentIndex = 0
     await this.tryStartEngine()
   }
 
@@ -126,7 +128,7 @@ export class FallbackSTTEngine extends EventEmitter implements STTEngine {
       const now = Date.now()
       this.recentErrors = this.recentErrors.filter((t) => now - t < ENGINE_ERROR_WINDOW_MS)
       this.recentErrors.push(now)
-      if (this.recentErrors.length < ENGINE_MAX_ERRORS) {
+      if (this.recentErrors.length < ENGINE_MAX_ERRORS && !(err instanceof EngineGoneError)) {
         console.warn(
           `[STT] Engine "${engine.name}" error: ${err.message} ` +
             `(${this.recentErrors.length}/${ENGINE_MAX_ERRORS} in ${ENGINE_ERROR_WINDOW_MS / 1000}s; staying on it)`

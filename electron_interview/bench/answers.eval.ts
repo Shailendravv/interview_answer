@@ -10,6 +10,7 @@ vi.mock('electron', async () => {
 
 import fixture from './fixtures/answer-questions.json'
 import { createAnswerPath, injectedContext, ollamaPreflight, AnswerPath } from './lib/harness'
+import { OLLAMA_MODEL } from '../src/main/llm/OllamaService'
 import { HttpTap, TappedCall } from './lib/httpTap'
 import { captureConsole, createRunDir, out, routeLogs, ConsoleCapture, RunDir } from './lib/report'
 import { ResourceSampler, ResourceReport } from './lib/resources'
@@ -240,7 +241,7 @@ function renderSummary(
   const completed = runs.filter((r) => r.completed)
   const answerable = completed.filter((r) => !r.expectClarify)
   L.push('# Track E — answer-quality baseline', '')
-  const selected = SELECTED_MODEL === 'groq' ? `groq/${process.env.GROQ_MODEL || 'qwen/qwen3.8-27b'} (Ollama fallback)` : 'ollama/qwen2.5-coder:1.5b'
+  const selected = SELECTED_MODEL === 'groq' ? `groq/${process.env.GROQ_MODEL || 'qwen/qwen3.8-27b'} (Ollama fallback)` : `ollama/${OLLAMA_MODEL}`
   L.push(`Generation model ${selected}, Ollama ${preflight.version}. ${RUNS} runs per question.`, '')
   const by = (xs: AnswerRun[]): string =>
     Object.entries(xs.reduce<Record<string, number>>((m, r) => ((m[r.answeredBy] = (m[r.answeredBy] ?? 0) + 1), m), {}))

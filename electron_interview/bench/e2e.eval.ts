@@ -23,6 +23,7 @@ vi.mock('worker_threads', async (importOriginal) => {
 import { dirname, join } from 'path'
 import { ipcMain } from './lib/electronStub'
 import { createAnswerPath, ollamaPreflight, AnswerPath } from './lib/harness'
+import { OLLAMA_MODEL } from '../src/main/llm/OllamaService'
 import { HttpTap } from './lib/httpTap'
 import { loadManifest, matchCommits, ManifestItem } from './lib/manifest'
 import { captureConsole, createRunDir, out, ConsoleCapture, RunDir } from './lib/report'
@@ -186,7 +187,7 @@ describe('end-to-end latency (track C)', () => {
       const itemCommits = commits.slice(firstCommit)
       const reports = tracerReports.slice(firstReport)
       for (const cm of itemCommits) {
-        if (!blocks.some((b) => b.question === cm.text)) dropped.push(cm.text)
+        if (!blocks.some((b) => b.question?.includes(cm.text))) dropped.push(cm.text)
       }
       const answered = blocks.filter((b) => b.doneAt !== null)
       const match = matchCommits(item.questions.map((q) => q.reference), answered.map((b) => b.question ?? ''))
@@ -232,7 +233,7 @@ describe('end-to-end latency (track C)', () => {
 
     const L: string[] = ['# Track C — end-to-end latency baseline', '']
     if (!manifest.representative) L.push('> Synthetic TTS audio: valid for latency (speech boundaries are exact); not an accuracy measure.', '')
-    L.push(`STT engine **${cfg.engine}** · answer model: production default (ollama/qwen2.5-coder:1.5b) · Ollama ${preflight.version}`, '')
+    L.push(`STT engine **${cfg.engine}** · answer model: production default (ollama/${OLLAMA_MODEL}) · Ollama ${preflight.version}`, '')
     L.push('| Stage (from true end of speech) | Result |', '|---|---|')
     L.push(`| → transcript committed | ${fmt(summarize(results.map((r) => r.speechEndToCommitMs)))} |`)
     L.push(`| → first visible token (IPC to renderer) | ${fmt(summarize(results.map((r) => r.speechEndToFirstTokenMs)))} |`)
@@ -246,7 +247,7 @@ describe('end-to-end latency (track C)', () => {
       const xs = results.filter((r) => r.scenario === s)
       L.push(`| ${s} | ${xs.length} | ${rate(xs.filter((x) => x.outcome === 'answered').length, xs.length)} | ${rate(xs.filter((x) => x.outcome === 'answered-merged').length, xs.length)} | ${rate(xs.filter((x) => x.outcome === 'not-answered').length, xs.length)} | ${summarize(xs.map((x) => x.speechEndToFirstTokenMs))?.median ?? '—'} ms |`)
     }
-    L.push('', `Committed transcripts that never got an answer (superseded in the single-slot queue): ${dropped.length}${dropped.length ? ' — ' + dropped.map((d) => `"${d}"`).join(', ') : ''}`)
+    L.push('', `Committed transcripts that never got an answer (lost behind a previous answer): ${dropped.length}${dropped.length ? ' — ' + dropped.map((d) => `"${d}"`).join(', ') : ''}`)
     for (const t of timedOut) {
       L.push(
         `**${t.itemId} timed out after 7 min** ${t.stillGenerating ? 'with an answer still generating' : 'without settling'} ` +

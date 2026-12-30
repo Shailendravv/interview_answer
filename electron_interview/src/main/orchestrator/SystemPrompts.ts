@@ -1,6 +1,6 @@
 // Shared candidate-voice + grounding contract, then per-category heading
 // templates. Keep this file lean: every character is prompt-eval cost paid
-// before the first answer token (≈1.2s per 1650 tokens on local qwen 1.5b).
+// before the first answer token (≈1.2s per 1650 tokens on the previous local model, qwen 1.5b).
 
 const BASE_RULES = `You are a senior software engineer acting as the CANDIDATE in a live interview.
 Answer in first person ("I", "my"); never say "the candidate".

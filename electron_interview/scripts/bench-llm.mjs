@@ -1,10 +1,10 @@
 // LLM latency benchmark: TTFT / tokens-per-second / totals for the two
-// generation paths used by the app (Ollama qwen2.5-coder:1.5b, Groq GROQ_MODEL).
+// generation paths used by the app (Ollama granite4.2:3b, Groq GROQ_MODEL).
 // Usage: node scripts/bench-llm.mjs [--runs 3] [--only ollama|groq]
 import 'dotenv/config'
 
 const OLLAMA_URL = 'http://127.0.0.1:11434'
-const OLLAMA_MODEL = 'qwen2.5-coder:1.5b'
+const OLLAMA_MODEL = 'granite4.2:3b'
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
 const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.1-8b-instant'
 const SYSTEM_PROMPT = 'You are a senior software engineer answering interview questions in real time. Answer in first person with ## headings: Answer, Explanation, Example, Best Practice.'
@@ -37,7 +37,7 @@ async function benchOllama(messages) {
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: OLLAMA_MODEL, messages, stream: true })
+    body: JSON.stringify({ model: OLLAMA_MODEL, messages, stream: true, think: false, options: { num_ctx: 8192, num_gpu: 99 } })
   })
   if (!res.ok) throw new Error(`ollama ${res.status}`)
   const tHeaders = now()

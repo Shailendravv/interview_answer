@@ -42,6 +42,21 @@ describe('FallbackSTTEngine', () => {
     expect(texts).toEqual(['hello'])
   })
 
+  it('stops an engine that is still loading and does not launch the next one', async () => {
+    const server = new FakeEngine('whisper-server')
+    let abortStart = (): void => {}
+    server.start = () => new Promise((_, reject) => (abortStart = () => reject(new Error('stopped'))))
+    server.stop = () => abortStart()
+    const cli = new FakeEngine('whisper-cli')
+    const chain = new FallbackSTTEngine([server, cli])
+    const starting = chain.start()
+
+    chain.stop()
+    await starting
+
+    expect(cli.started).toBe(0)
+  })
+
   it('stays on the engine after a single transient error', async () => {
     const server = new FakeEngine('whisper-server')
     const cli = new FakeEngine('whisper-cli')

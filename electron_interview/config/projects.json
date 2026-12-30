@@ -1,0 +1,27 @@
+{
+  "introduction": {
+    "name": "",
+    "title": "",
+    "summary": "",
+    "skills": []
+  },
+  "projects": [
+    {
+      "id": "project-1",
+      "type": "Project",
+      "title": "Project 1",
+      "description": "Replace this entry: one sentence on what the project does.",
+      "tags": [],
+      "keywords": [],
+      "body": {
+        "role": "",
+        "duration": "",
+        "techStack": [],
+        "architecture": [],
+        "features": [],
+        "challenges": [],
+        "accomplishments": []
+      }
+    }
+  ]
+}

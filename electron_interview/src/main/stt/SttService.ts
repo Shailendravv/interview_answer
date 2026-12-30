@@ -89,6 +89,7 @@ export class FallbackSTTEngine extends EventEmitter implements STTEngine {
       const engine = this.engines[this.currentIndex]
       try {
         await engine.start()
+        if (!this.isActive) return
         this.currentEngine = engine
         this.forwardChildEvents(engine)
         const msg = `STT engine: ${engine.name}`
@@ -96,6 +97,8 @@ export class FallbackSTTEngine extends EventEmitter implements STTEngine {
         this.emit('status', { engine: engine.name, error: null })
         return
       } catch (err) {
+        // stop() makes a loading engine reject; do not launch the next one.
+        if (!this.isActive) return
         const msg = err instanceof Error ? err.message : String(err)
         console.warn(`[STT] Engine "${engine.name}" failed to start: ${msg}`)
         this.currentIndex++
@@ -142,7 +145,8 @@ export class FallbackSTTEngine extends EventEmitter implements STTEngine {
 
   stop(): void {
     this.isActive = false
-    this.currentEngine?.stop()
+    // Not currentEngine: that is still null while an engine is loading.
+    this.engines[this.currentIndex]?.stop()
     this.currentEngine = null
   }
 

@@ -87,6 +87,29 @@ describe('Orchestrator prompt shape', () => {
     expect(answer()).toBe('## Answer\nA process owns memory.\n')
   })
 
+  it('logs question text only when STT_DEBUG is on', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const logged = async (debug: string): Promise<string> => {
+      vi.stubEnv('STT_DEBUG', debug)
+      log.mockClear()
+      const { orchestrator } = setup(['ok\n'])
+      await orchestrator.startInterview()
+      await orchestrator.processTranscript('What is a zebra closure?', 'user')
+      await orchestrator.processTranscript('Okay, great.', 'stt')
+      return JSON.stringify(log.mock.calls)
+    }
+    try {
+      const quiet = await logged('')
+      expect(quiet).toContain('[route]')
+      expect(quiet).toContain('[route-skip]')
+      expect(quiet).not.toMatch(/zebra|great/i)
+      expect(await logged('1')).toMatch(/zebra/)
+    } finally {
+      log.mockRestore()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('sends the configured length cap and temperature', async () => {
     const { orchestrator, requests } = setup(['ok\n'], { maxTokens: 300, temperature: 0.2 })
     await orchestrator.startInterview()

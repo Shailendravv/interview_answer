@@ -370,6 +370,38 @@ describe('WhisperServerProvider', () => {
   })
 })
 
+describe('transcript logging', () => {
+  it.each([['', false], ['1', true]])('STT_DEBUG="%s" logs spoken text: %s', async (debug, expected) => {
+    vi.stubEnv('STT_DEBUG', debug)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    global.fetch = vi.fn(async (url: string) =>
+      url.includes('/health')
+        ? okJson({ status: 'ok' })
+        : okJson({
+            segments: [
+              { text: 'kept words' },
+              { text: 'dropped words', no_speech_prob: 0.99, avg_logprob: -2 }
+            ]
+          })
+    ) as never
+    const provider = makeProvider()
+    try {
+      await provider.start()
+      const done = new Promise((resolve) => provider.on('transcript', resolve))
+      provider.feedAudioChunk(bytes(16000))
+      await done
+      const logged = JSON.stringify(log.mock.calls)
+      expect(logged).toContain('1 kept')
+      expect(logged.includes('kept words')).toBe(expected)
+      expect(logged.includes('dropped words')).toBe(expected)
+    } finally {
+      provider.stop()
+      log.mockRestore()
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe('pickVulkanDevice', () => {
   const hybrid = [
     'ggml_vulkan: Found 2 Vulkan devices:',

@@ -242,6 +242,8 @@ function App(): JSX.Element {
     api.on("status:update", (data) => {
       const payload = data as { status: string };
       if (payload.status === "listening") {
+        startingRef.current = false;
+        setIsStarting(false);
         setIsListening(true);
         setStatus("listening");
       } else if (payload.status === "processing") {
@@ -341,8 +343,10 @@ function App(): JSX.Element {
     window.api.send("session:start");
     setAudioSilentWarning(false);
     setCaptureSource(null);
+    let started = false;
     try {
       await startSystemCapture();
+      started = true;
     } catch (err) {
       console.error("System audio capture failed:", err);
       const cfg = (await window.api.invoke("app:config")) as {
@@ -351,6 +355,7 @@ function App(): JSX.Element {
       if (cfg?.micFallbackEnabled) {
         try {
           await startCapture();
+          started = true;
         } catch (micErr) {
           console.error("Mic access denied:", micErr);
           setIsListening(false);
@@ -362,8 +367,12 @@ function App(): JSX.Element {
         setAudioSilentWarning(true);
       }
     } finally {
-      startingRef.current = false;
-      setIsStarting(false);
+      // Once capture runs, "Starting..." stays until the main process reports
+      // "listening": the speech engine may still be loading.
+      if (!started) {
+        startingRef.current = false;
+        setIsStarting(false);
+      }
     }
   }, []);
 

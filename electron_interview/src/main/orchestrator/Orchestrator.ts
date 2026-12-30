@@ -14,6 +14,7 @@ import { isSimilarTranscript } from './transcriptSimilarity'
 import { isChitChat } from './chitChat'
 import { describeError } from '../llm/errors'
 import { latencyTracer } from '../telemetry/LatencyTracer'
+import { sttDebugEnabled } from '../sttDebug'
 
 const GENERIC_QUERY_PATTERN = /^(everything|explain|tell me more|tell me about it|more|all of it|all|go on|continue|elaborate)\.?$/i
 
@@ -110,7 +111,7 @@ export class Orchestrator {
     // a real question waiting behind the current answer. Typed input is
     // always answered -- the user typed it on purpose.
     if (source === 'stt' && isChitChat(transcript)) {
-      console.log('[route-skip] chit-chat', JSON.stringify({ transcript: transcript.slice(0, 80) }))
+      console.log('[route-skip] chit-chat', sttDebugEnabled() ? JSON.stringify({ transcript: transcript.slice(0, 80) }) : '')
       return
     }
 
@@ -250,10 +251,9 @@ export class Orchestrator {
       }
 
       console.log('[route]', JSON.stringify({
-        transcript: transcript.slice(0, 140),
+        ...(sttDebugEnabled() && { transcript: transcript.slice(0, 140), refined_query: routeResult.refined_query }),
         category: routeResult.category,
         project_id: routeResult.project_id,
-        refined_query: routeResult.refined_query,
         pinned: pinnedProjectId,
         resolved: resolved.projectId,
         detection: {

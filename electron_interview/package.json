@@ -1,5 +1,5 @@
 {
-  "name": "Lenvo-vantage-service",
+  "name": "interview-assistant",
   "version": "0.1.0",
   "description": "Real-Time AI Interview Assistant",
   "main": "./out/main/index.js",

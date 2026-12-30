@@ -4,6 +4,7 @@ import {
   scoreDetection
 } from '../src/main/docs/detection'
 import { RouterService } from '../src/main/llm/RouterService'
+import template from '../config/projects.json'
 
 const ENTRIES = [
   {
@@ -196,5 +197,18 @@ describe('RouterService.route with LLM classifier disabled', () => {
     const out = await svc.route('what is a closure?')
     expect(stub.calls()).toBe(0)
     expect(out.is_question).toBe(true)
+  })
+})
+
+describe('bundled projects.json template', () => {
+  const entries = template.projects.map((p) => ({ project: p.id, patterns: buildDetectionPatterns(p) }))
+
+  it.each([
+    'Can you give me an example of a closure?',
+    'Give me an example project where you used React.',
+    'Tell me about a project you worked on.',
+    'How would you replace a legacy system?'
+  ])('is never taken for a real project: %s', (question) => {
+    expect(scoreDetection(question, entries).id).toBeNull()
   })
 })

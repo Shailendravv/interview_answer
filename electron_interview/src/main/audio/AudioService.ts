@@ -156,6 +156,8 @@ export class AudioService {
     try {
       await this.sttInit
     } catch { /* engine failed to start; Noop/fallback path still runs */ }
+    // Stopped while the engine was loading.
+    if (!this.isCapturing) return
 
     this.spawnWorker()
     this.sendStatus('listening')

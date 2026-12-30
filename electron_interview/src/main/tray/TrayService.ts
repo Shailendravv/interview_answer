@@ -24,7 +24,7 @@ export class TrayService {
   private createTray(): void {
     const icon = getTrayIcon();
     this.tray = new Tray(icon);
-    this.tray.setToolTip("Lenvo Vantage Service");
+    this.tray.setToolTip("Interview Assistant");
     this.updateMenu();
     this.tray.on("click", () => this.toggleVisibility());
   }

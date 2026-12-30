@@ -1,5 +1,5 @@
 appId: com.interview-answer
-productName: Lenvo Vantage Service
+productName: Interview Assistant
 directories:
   output: dist
   buildResources: build
@@ -13,7 +13,8 @@ npmRebuild: true
 extraResources:
   - from: config/app.env
     to: .env
-  - from: projects.json
+  # A blank template. The projects.json in the repo root is personal: never ship it.
+  - from: config/projects.json
     to: projects.json
   - from: ../whisper.cpp/models/ggml-small.en.bin
     to: whisper.cpp/models/ggml-small.en.bin

@@ -4,6 +4,7 @@ import { join } from 'path'
 import { tmpdir, cpus } from 'os'
 import { BaseSTTEngine } from '../../shared/stt/sttProvider'
 import { latencyTracer } from '../telemetry/LatencyTracer'
+import { sttDebugEnabled } from '../sttDebug'
 
 // Host threads for the server process. With a GPU build the CPU mostly feeds
 // samples, but pinning to physical cores avoids hyperthread thrash on CPU
@@ -474,7 +475,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
         // uncertain speech (e.g. "…with Gen AI." at nsp=0.84). Drop only when the
         // decoder ALSO lacks confidence (avg_logprob < -1).
         if (nsp > this.noSpeechThreshold && lp < -1.0) {
-          console.log(`[whisper] dropped non-speech (nsp=${nsp.toFixed(3)} lp=${lp.toFixed(2)}): "${segText}"`)
+          console.log(`[whisper] dropped non-speech (nsp=${nsp.toFixed(3)} lp=${lp.toFixed(2)})${sttDebugEnabled() ? `: "${segText}"` : ''}`)
           continue
         }
         if (segText) kept.push(segText)
@@ -484,7 +485,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
         const shouldFinalize = isLastPiece && (isFinal || this.finalizePending)
         if (isLastPiece) this.finalizePending = false
         const text = kept.join(' ').trim()
-        console.log(`[whisper] text="${text}" (${segments.length} segs, ${kept.length} kept)`)
+        console.log(`[whisper] ${sttDebugEnabled() ? `text="${text}" ` : ''}(${segments.length} segs, ${kept.length} kept)`)
         this.emit('transcript', text, shouldFinalize)
       }
     } catch (err) {

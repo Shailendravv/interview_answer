@@ -18,7 +18,8 @@ const electronBinary = require('electron')
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 const SUITES = new Set(['routing', 'answers', 'stt', 'e2e', 'fallback'])
-const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+// STT_DEBUG keeps the question text in the [route] lines the suites parse.
+const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', STT_DEBUG: '1' }
 const files = []
 
 for (const arg of process.argv.slice(2)) {

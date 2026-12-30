@@ -26,3 +26,5 @@ electron_interview/docs/
 
 # Project details file
 electron_interview/projects.example.json
+
+output/

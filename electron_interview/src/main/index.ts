@@ -23,6 +23,14 @@ import { ProjectCatalogService } from "./docs/ProjectCatalogService";
 import { IPC } from "../shared/ipcChannels";
 import { latencyTracer } from "./telemetry/LatencyTracer";
 import { generationOptionsFromEnv } from "./llm/generationOptions";
+import { sttDebugEnabled } from "./sttDebug";
+
+// Installs from before the rename keep their data (.env, history, projects.json)
+// in the old folder. Must run before anything resolves userData.
+const legacyUserData = join(app.getPath("appData"), "Lenvo-vantage-service");
+if (!app.commandLine.hasSwitch("user-data-dir") && existsSync(legacyUserData)) {
+  app.setPath("userData", legacyUserData);
+}
 
 // Persist every console.* call (main + renderer) to a rotating file so packaged
 // builds, which have no attached terminal, keep their diagnostics:
@@ -282,14 +290,9 @@ ipcMain.on("session:start", () => {
   historyService.startSession();
   console.log("[index] Session started");
 });
-let pendingGenerationModel: "ollama" | "groq" | null = null;
 ipcMain.on("session:set-model", (_event, model: string) => {
   if (model !== "ollama" && model !== "groq") return;
-  if (orchestrator) {
-    orchestrator.setGenerationModel(model);
-  } else {
-    pendingGenerationModel = model;
-  }
+  orchestrator?.setGenerationModel(model);
 });
 ipcMain.on("history:append", (_event, qa: unknown) => {
   historyService.append(
@@ -333,19 +336,9 @@ ipcMain.handle(IPC.LATENCY_UI, () => {
   latencyTracer.mark(latencyTracer.getActive(), "T8");
 });
 
-// Pinned project selection (renderer → main). The window is interactive while
-// the orchestrator is still being built behind LLM warmup, so a selection made
-// in that gap has nowhere to go — buffer it instead of dropping it, or the UI
-// shows a pinned project the answer path never received. `undefined` (not
-// `null`) is the empty sentinel: `null` is what "Clear project" sends.
-let pendingProjectId: string | null | undefined = undefined;
+// Pinned project selection (renderer → main)
 ipcMain.on(IPC.SESSION_SET_PROJECT, (_event, projectId: string | null) => {
-  const id = typeof projectId === "string" ? projectId : null;
-  if (orchestrator) {
-    orchestrator.setActiveProject(id);
-  } else {
-    pendingProjectId = id;
-  }
+  orchestrator?.setActiveProject(typeof projectId === "string" ? projectId : null);
 });
 
 // Window snapping (renderer → main)
@@ -456,14 +449,13 @@ async function createWindow(): Promise<void> {
     win.loadFile(join(__dirname, "../renderer/index.html"));
   }
 
-  // Initialize LLM infrastructure
+  // Start Ollama in the background: it can take minutes when a model has to be
+  // pulled, and Start, the tray and the shortcut must work meanwhile.
   const llmOrchestrator = new LlmOrchestrator(llmKeys);
-  try {
-    await llmOrchestrator.initialize();
-    console.log("LLM infrastructure ready");
-  } catch (err) {
-    console.error("LLM init failed (degraded mode):", err);
-  }
+  llmOrchestrator
+    .initialize()
+    .then(() => console.log("LLM infrastructure ready"))
+    .catch((err) => console.error("LLM init failed (degraded mode):", err));
 
   // Initialize orchestrator (LLM classifier router is opt-in: ROUTER_LLM_ENABLED=1)
   orchestrator = new Orchestrator(llmOrchestrator, projectCatalog, {
@@ -471,15 +463,6 @@ async function createWindow(): Promise<void> {
     ...generationOptionsFromEnv(),
   });
   orchestrator.setWindow(win);
-  if (pendingGenerationModel) {
-    orchestrator.setGenerationModel(pendingGenerationModel);
-    pendingGenerationModel = null;
-  }
-  // Apply a project pinned while the orchestrator was still starting up.
-  if (pendingProjectId !== undefined) {
-    orchestrator.setActiveProject(pendingProjectId);
-    pendingProjectId = undefined;
-  }
 
   await orchestrator.startInterview("Interview Session");
 
@@ -489,9 +472,7 @@ async function createWindow(): Promise<void> {
   });
 
   // Initialize audio service
-  const sttDebug =
-    process.env.STT_DEBUG === "1" || process.env.STT_DEBUG === "true";
-  audioService = new AudioService(sttConfig, sttDebug);
+  audioService = new AudioService(sttConfig, sttDebugEnabled());
   audioService.setWindow(win);
 
   // Wire: final transcript → orchestrator processing
@@ -506,8 +487,11 @@ async function createWindow(): Promise<void> {
   });
 
   // Preload STT engine in the background so capture sessions start instantly.
-  audioService.initStt().catch((err) => {
-    console.warn("[stt] Failed to initialize STT engine:", err);
+  // After page load, or an early engine status would reach no listener.
+  win.webContents.once("did-finish-load", () => {
+    audioService?.initStt().catch((err) => {
+      console.warn("[stt] Failed to initialize STT engine:", err);
+    });
   });
 
   // Initialize system tray
@@ -559,16 +543,17 @@ app.whenReady().then(async () => {
   });
 });
 
+// Every quit path ends here; app.quit() (tray) skips window-all-closed.
 app.on("will-quit", () => {
+  audioService?.destroy();
+  orchestrator?.destroy();
   globalShortcut.unregisterAll();
   trayService?.destroy();
   projectCatalog.destroy();
 });
 
 app.on("window-all-closed", () => {
-  audioService?.destroy();
-  orchestrator?.destroy();
-  // Quit on every platform, macOS included: the services above are torn down,
-  // and re-running createWindow() on "activate" would re-register IPC handlers.
+  // Quit on every platform, macOS included: re-running createWindow() on
+  // "activate" would re-register IPC handlers.
   app.quit();
 });

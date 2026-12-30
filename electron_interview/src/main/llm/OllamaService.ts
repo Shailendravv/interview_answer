@@ -1,4 +1,4 @@
-import { spawn, ChildProcess } from 'child_process'
+import { spawn, spawnSync, ChildProcess } from 'child_process'
 import { createIdleAbortSignal } from './idleSignal'
 
 /**
@@ -46,13 +46,12 @@ export class OllamaService {
   private ready = false
   private models: Map<string, boolean> = new Map()
 
-  constructor(private modelNames: string[] = ['qwen2.5-coder:1.5b', 'nomic-embed-text']) {}
+  constructor(private modelNames: string[] = ['qwen2.5-coder:1.5b']) {}
 
   async start(): Promise<void> {
     if (await this.isOllamaRunning()) {
       this.ready = true
     } else {
-      this.killStaleServers()
       await this.spawnOllama()
     }
 
@@ -126,16 +125,6 @@ export class OllamaService {
       }
       void poll()
     })
-  }
-
-  private killStaleServers(): void {
-    try {
-      if (process.platform === 'win32') {
-        spawn('taskkill', ['/f', '/im', 'llama-server.exe'], { stdio: 'ignore' })
-      } else {
-        spawn('pkill', ['-f', 'llama-server'], { stdio: 'ignore' })
-      }
-    } catch { /* no orphaned servers */ }
   }
 
   private async ensureModel(model: string): Promise<void> {
@@ -277,9 +266,16 @@ export class OllamaService {
     }
   }
 
+  /** Stops Ollama only if this app started it. */
   stop(): void {
     if (this.process) {
-      this.process.kill('SIGTERM')
+      if (process.platform === 'win32' && this.process.pid) {
+        // The whole tree: killing only `ollama serve` can leave its
+        // llama-server child holding the model in GPU memory.
+        spawnSync('taskkill', ['/pid', String(this.process.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true })
+      } else {
+        this.process.kill('SIGTERM')
+      }
       this.process = null
     }
     this.ready = false

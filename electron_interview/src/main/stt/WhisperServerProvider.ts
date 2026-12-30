@@ -1,5 +1,6 @@
 import { ChildProcess, spawn } from 'child_process'
 import { mkdtempSync, writeFileSync } from 'fs'
+import { createServer, AddressInfo } from 'net'
 import { join } from 'path'
 import { tmpdir, cpus } from 'os'
 import { BaseSTTEngine } from '../../shared/stt/sttProvider'
@@ -69,6 +70,20 @@ const DEFAULT_INFERENCE_TIMEOUT_MS = 30000
 // so fail fast and let the engine chain fall back.
 const DLL_NOT_FOUND_EXIT_CODES = new Set([0xc0000135, -1073741515])
 
+/** `preferred` when nothing listens there, otherwise any free port. */
+function findFreePort(host: string, preferred: number): Promise<number> {
+  const tryPort = (port: number): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const probe = createServer()
+      probe.once('error', reject)
+      probe.listen(port, host, () => {
+        const free = (probe.address() as AddressInfo).port
+        probe.close(() => resolve(free))
+      })
+    })
+  return tryPort(preferred).catch(() => tryPort(0))
+}
+
 export class WhisperServerProvider extends BaseSTTEngine {
   readonly name: string
 
@@ -77,6 +92,7 @@ export class WhisperServerProvider extends BaseSTTEngine {
   private pendingBuffer: Buffer[] = []
   private isRunning = false
   private busy = false
+  private warmUpController: AbortController | null = null
   private tempDir: string | null = null
   private port = 8080
   private host = '127.0.0.1'
@@ -115,7 +131,9 @@ export class WhisperServerProvider extends BaseSTTEngine {
   private async doStart(): Promise<void> {
     this.stopping = false
 
-    if (await this.isHealthy()) {
+    // Only a server this provider started: anything else answering on the port
+    // would receive the interview audio.
+    if (this.process && (await this.isHealthy())) {
       this.isRunning = true
       if (!this.tempDir) this.tempDir = mkdtempSync(join(tmpdir(), 'whisper-server-'))
       this.emit('ready')
@@ -131,6 +149,9 @@ export class WhisperServerProvider extends BaseSTTEngine {
     this.tempDir = mkdtempSync(join(tmpdir(), 'whisper-server-'))
 
     try {
+      const wanted = this.config.port || 8080
+      this.port = await findFreePort(this.host, wanted)
+      if (this.port !== wanted) console.warn(`[${this.name}] port ${wanted} is in use; using ${this.port}`)
       if (this.config.preferDiscreteGpu && this.gpuDevice === undefined) {
         this.gpuDevice = await this.probeVulkanDevice()
       }
@@ -175,18 +196,44 @@ export class WhisperServerProvider extends BaseSTTEngine {
     return picked
   }
 
+  /** One second of silence: enough to run every GPU kernel. */
+  private transcribeSilence(signal = AbortSignal.timeout(SELF_TEST_TIMEOUT_MS)): Promise<Response> {
+    const form = new FormData()
+    form.append('file', new Blob([this.pcmToWav(Buffer.alloc(32000))], { type: 'audio/wav' }), 'silence.wav')
+    form.append('response_format', 'json')
+    return fetch(`${this.baseUrl}/inference?silence`, {
+      method: 'POST',
+      body: form,
+      signal
+    })
+  }
+
+  /**
+   * Keeps the GPU at full clock while someone is speaking. After ~3 s idle an
+   * RTX 3050 drops from 1650 to 210 MHz, and the next question then took
+   * ~390 ms to transcribe instead of ~165 ms. GPU builds only (they are the
+   * ones with a self-test): on the CPU this would take seconds.
+   */
+  async warmUp(): Promise<void> {
+    if (!this.config.selfTest || !this.isRunning || this.busy || this.warmUpController) return
+    const controller = new AbortController()
+    this.warmUpController = controller
+    const timer = setTimeout(() => controller.abort(), SELF_TEST_TIMEOUT_MS)
+    try {
+      await (await this.transcribeSilence(controller.signal)).body?.cancel()
+    } catch {
+      /* aborted for a real request, or a broken server, which that request reports */
+    } finally {
+      clearTimeout(timer)
+      this.warmUpController = null
+    }
+  }
+
   private async runSelfTest(): Promise<void> {
     const startedAt = Date.now()
-    const form = new FormData()
-    form.append('file', new Blob([this.pcmToWav(Buffer.alloc(32000))], { type: 'audio/wav' }), 'self-test.wav')
-    form.append('response_format', 'json')
     let res: Response
     try {
-      res = await fetch(`${this.baseUrl}/inference`, {
-        method: 'POST',
-        body: form,
-        signal: AbortSignal.timeout(SELF_TEST_TIMEOUT_MS)
-      })
+      res = await this.transcribeSilence()
     } catch (err) {
       throw new Error(`${this.name} self-test failed: ${err instanceof Error ? err.message : String(err)}`)
     }
@@ -433,6 +480,8 @@ export class WhisperServerProvider extends BaseSTTEngine {
   }
 
   private async transcribe(pcm16: Buffer, isFinal: boolean, isLastPiece = true): Promise<void> {
+    // whisper-server runs one request at a time and drops one whose client left.
+    this.warmUpController?.abort()
     const wav = this.pcmToWav(pcm16)
     const controller = new AbortController()
     this.abortController = controller

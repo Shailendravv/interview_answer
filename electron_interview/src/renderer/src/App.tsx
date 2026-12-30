@@ -221,7 +221,6 @@ function App(): JSX.Element {
         window.api.send("history:append", pair);
       }
       setLiveTranscript("");
-      setIsListening(true);
       setStatus("idle");
     });
     api.on("answer:fallback", (data) => {
@@ -413,11 +412,17 @@ function App(): JSX.Element {
     window.api.invoke("projects:open").catch(() => {});
   };
 
+  // GPU builds report as whisper-server-cuda / whisper-server-vulkan.
+  const sttHealthy =
+    sttEngine.startsWith("whisper-server") || sttEngine === "deepgram";
+
+  // No looping animations here: hardware acceleration is off, so one pulsing
+  // badge over the blurred background costs a full CPU core.
   const statusColor =
     status === "listening"
-      ? "bg-green-800 text-green-300 animate-pulse"
+      ? "bg-green-800 text-green-300"
       : status === "processing"
-        ? "bg-yellow-800 text-yellow-300 animate-pulse"
+        ? "bg-yellow-800 text-yellow-300"
         : status === "error"
           ? "bg-red-800 text-red-300"
           : "bg-white/10 text-gray-400";
@@ -657,17 +662,17 @@ function App(): JSX.Element {
                   </span>
                   <span
                     title={
-                      sttEngine && sttEngine !== "none" && sttEngine !== "whisper-server"
+                      sttEngine && sttEngine !== "none" && !sttHealthy
                         ? "Degraded: GPU whisper-server is unavailable, transcription has fallen back to a slower engine"
                         : undefined
                     }
                     className={`px-2 py-0.5 rounded ${
                       sttEngine === "none"
                         ? "bg-red-500/20 text-red-300"
-                        : sttEngine === "whisper-server"
+                        : sttHealthy
                           ? "bg-green-500/20 text-green-300"
                           : sttEngine
-                            ? "bg-amber-500/20 text-amber-300 animate-pulse"
+                            ? "bg-amber-500/20 text-amber-300"
                             : "bg-white/10 text-gray-500"
                     }`}
                   >

@@ -7,6 +7,8 @@ export interface STTEngine {
   feedAudioChunk(chunk: Buffer): void
   finalize(): void
   cancel(): void
+  /** Optional: keep the engine's hardware awake while someone is speaking. */
+  warmUp?(): void
   on(event: 'transcript', listener: (text: string, isFinal: boolean) => void): this
   on(event: 'error', listener: (error: Error) => void): this
   on(event: 'ready', listener: () => void): this

@@ -1,6 +1,7 @@
 import { DatabaseService } from '../db/DatabaseService'
 
-const CODE_PATTERN = /[{};\/\/\->]/
+// Not lone hyphens or slashes: "- item", "follow-up" and "CI/CD" are prose.
+const CODE_PATTERN = /```|[{}]|=>|->|;$/m
 const MAX_PROMPT_TOKENS = 2500
 const TOKENS_PER_CHAR_PROSE = 0.25
 const TOKENS_PER_CHAR_CODE = 0.5

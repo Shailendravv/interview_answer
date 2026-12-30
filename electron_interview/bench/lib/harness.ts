@@ -21,9 +21,8 @@ export interface AnswerPath {
 const OLLAMA = 'http://127.0.0.1:11434'
 
 /**
- * The app's OllamaService.start() spawns `ollama serve` and kills any
- * llama-server.exe when Ollama is not already up. The harness must never do
- * that, so it only proceeds against an already-running Ollama.
+ * The app's OllamaService.start() spawns `ollama serve` when Ollama is not
+ * already up. The harness must never do that, so it only proceeds against an already-running Ollama.
  */
 export async function ollamaPreflight(): Promise<{ ok: boolean; version?: string; models?: string[]; reason?: string }> {
   try {
@@ -92,7 +91,7 @@ export function injectedContext(systemPrompt: string, catalog: ProjectCatalogSer
   // The injected block is a line of its own; BASE_RULES also mentions
   // "[PROJECT CONTEXT]" inline, which must not count as injection.
   const m = systemPrompt.match(/^\[PROJECT CONTEXT\]\nPROJECT: (.+)/m)
-  if (!m) return /^\[PROJECT CONTEXT\]$/m.test(systemPrompt) ? 'project:retrieved-docs' : 'none'
+  if (!m) return 'none'
   const project = catalog.getAllProjects().find((p) => p.title === m[1].trim())
   return project ? `project:${project.id}` : 'project:unknown'
 }

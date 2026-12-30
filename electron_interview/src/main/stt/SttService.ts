@@ -163,6 +163,10 @@ export class FallbackSTTEngine extends EventEmitter implements STTEngine {
     this.currentEngine?.cancel()
   }
 
+  warmUp(): void {
+    this.currentEngine?.warmUp?.()
+  }
+
   removeAllListeners(event?: string): this {
     super.removeAllListeners(event)
     for (const engine of this.engines) {

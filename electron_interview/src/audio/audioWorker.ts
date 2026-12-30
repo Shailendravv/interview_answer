@@ -14,7 +14,7 @@ export interface SegmentMeta {
 }
 
 interface AudioWorkerResponse {
-  type: 'segment' | 'ready' | 'error' | 'speech-start' | 'activity'
+  type: 'segment' | 'ready' | 'error' | 'speech-start' | 'activity' | 'flushed'
   data?: ArrayBuffer
   meta?: SegmentMeta
   error?: string
@@ -62,6 +62,7 @@ parentPort?.on('message', (msg: AudioWorkerMessage) => {
 
       case 'flush':
         postSegments(vad.flush())
+        parentPort?.postMessage({ type: 'flushed' } satisfies AudioWorkerResponse)
         break
 
       case 'reset':

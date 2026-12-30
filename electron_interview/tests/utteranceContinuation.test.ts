@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const ipcHandlers = new Map<string, (...args: unknown[]) => void>()
+interface FakeWorker { terminated: boolean; posted: string[]; emit: (msg: unknown) => void }
+const workers: FakeWorker[] = []
 const sent: { channel: string; payload: unknown }[] = []
 
 vi.mock('electron', () => ({
@@ -14,13 +16,29 @@ vi.mock('electron', () => ({
 
 vi.mock('worker_threads', () => ({
   Worker: class {
-    on(): void {}
-    postMessage(): void {}
-    terminate(): void {}
+    terminated = false
+    posted: string[] = []
+    private onMessage: ((msg: unknown) => void) | null = null
+    constructor() {
+      workers.push(this)
+    }
+    on(event: string, cb: (msg: unknown) => void): void {
+      if (event === 'message') this.onMessage = cb
+    }
+    postMessage(msg: { type: string }): void {
+      this.posted.push(msg.type)
+    }
+    terminate(): void {
+      this.terminated = true
+    }
+    emit(msg: unknown): void {
+      this.onMessage?.(msg)
+    }
   }
 }))
 
 const sttEvents = new Map<string, (...args: unknown[]) => void>()
+const warmUp = vi.hoisted(() => vi.fn())
 
 vi.mock('../src/main/stt/SttService', () => ({
   createSttService: () => ({
@@ -32,7 +50,8 @@ vi.mock('../src/main/stt/SttService', () => ({
     stop: () => {},
     feedAudioChunk: () => {},
     finalize: () => {},
-    cancel: () => {}
+    cancel: () => {},
+    warmUp
   })
 }))
 
@@ -85,6 +104,39 @@ describe('utterance continuation', () => {
     vi.advanceTimersByTime(900)
 
     expect(fired).toEqual(['What is a closure?'])
+  })
+
+  it('keeps the engine warm only while someone is speaking', () => {
+    warmUp.mockClear()
+    workerMessage(service, { type: 'speech-start' })
+    expect(warmUp).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(3000)
+    expect(warmUp).toHaveBeenCalledTimes(3)
+
+    workerMessage(service, {
+      type: 'segment',
+      data: new Int16Array(1600).buffer,
+      meta: { durationMs: 100, trailingSilenceMs: 350, reason: 'silence' }
+    })
+    vi.advanceTimersByTime(6000)
+    expect(warmUp).toHaveBeenCalledTimes(3)
+  })
+
+  it('offers a waiting question early and withdraws it when the speaker carries on', () => {
+    const tentative: (string | null)[] = []
+    service.setOnTentativeTranscript((t) => tentative.push(t))
+    workerMessage(service, { type: 'speech-start' })
+    workerMessage(service, {
+      type: 'segment',
+      data: new Int16Array(1600).buffer,
+      meta: { durationMs: 100, trailingSilenceMs: 350, reason: 'silence' }
+    })
+    emitTranscript('What is the difference?')
+    expect(tentative).toEqual(['What is the difference?'])
+    expect(fired).toEqual([])
+
+    workerMessage(service, { type: 'speech-start' })
+    expect(tentative).toEqual(['What is the difference?', null])
   })
 
   it('holds a fragment and merges it when the speaker carries on', () => {
@@ -300,5 +352,96 @@ describe('utterance continuation: onset hint (activity)', () => {
     expect(fired).toEqual([]) // would have committed immediately (grace used up)
     vi.advanceTimersByTime(250)
     expect(fired).toEqual(['How would you design?'])
+  })
+})
+
+describe('stopping while the VAD still holds speech', () => {
+  let service: AudioService
+  let fired: string[]
+  let worker: FakeWorker
+
+  const segment = (reason: string, trailingSilenceMs: number) => ({
+    type: 'segment',
+    data: new Int16Array(1600).buffer,
+    meta: { durationMs: 100, trailingSilenceMs, reason }
+  })
+  const start = async (): Promise<void> => {
+    ipcHandlers.get('audio:start')?.()
+    await vi.advanceTimersByTimeAsync(0)
+    worker = workers.at(-1)!
+  }
+  const transcript = (text: string): void => sttEvents.get('transcript')?.(text, true)
+
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    fired = []
+    workers.length = 0
+    service = new AudioService({ mode: 'whisper' }, false)
+    service.setWindow(makeWindow())
+    service.setOnFinalTranscript((text) => fired.push(text))
+    await start()
+  })
+
+  afterEach(() => {
+    service.destroy()
+    vi.useRealTimers()
+  })
+
+  it('answers the segment the worker flushes after Stop', () => {
+    worker.emit({ type: 'speech-start' })
+    ipcHandlers.get('audio:stop')?.()
+    expect(worker.posted).toContain('flush')
+    expect(worker.terminated).toBe(false)
+
+    worker.emit(segment('flush', 0))
+    worker.emit({ type: 'flushed' })
+    expect(worker.terminated).toBe(true)
+
+    transcript('What is a closure?')
+    vi.advanceTimersByTime(900)
+    expect(fired).toEqual(['What is a closure?'])
+  })
+
+  it('merges a held fragment with the flushed segment into one question', () => {
+    worker.emit({ type: 'speech-start' })
+    worker.emit(segment('silence', 350))
+    transcript('What is the difference')
+    worker.emit({ type: 'speech-start' })
+    ipcHandlers.get('audio:stop')?.()
+    worker.emit(segment('flush', 0))
+    worker.emit({ type: 'flushed' })
+    expect(fired).toEqual([])
+
+    transcript('What is the difference between a process and a thread?')
+    vi.advanceTimersByTime(900)
+    expect(fired).toEqual(['What is the difference between a process and a thread?'])
+  })
+
+  it('commits a held question at once when nothing is left to flush', () => {
+    worker.emit({ type: 'speech-start' })
+    worker.emit(segment('silence', 350))
+    transcript('What is a closure?')
+    ipcHandlers.get('audio:stop')?.()
+    worker.emit({ type: 'flushed' })
+    expect(fired).toEqual(['What is a closure?'])
+  })
+
+  it('drops a worker that never confirms the flush', () => {
+    ipcHandlers.get('audio:stop')?.()
+    vi.advanceTimersByTime(1000)
+    expect(worker.terminated).toBe(true)
+  })
+
+  it('ignores a late flush once a new session has started', async () => {
+    const old = worker
+    old.emit({ type: 'speech-start' })
+    ipcHandlers.get('audio:stop')?.()
+    await start()
+    expect(old.terminated).toBe(true)
+
+    old.emit(segment('flush', 0))
+    old.emit({ type: 'flushed' })
+    vi.advanceTimersByTime(1000)
+    expect(worker.terminated).toBe(false)
   })
 })

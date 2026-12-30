@@ -295,11 +295,9 @@ export class RouterService {
    */
   static shouldInjectProjectContext(
     detection: { id: string | null; confident: boolean; ambiguous: boolean },
-    category: RouterOutput['category'],
-    routedNonCatalogProject: boolean
+    category: RouterOutput['category']
   ): boolean {
     if (category === 'project_specific') return true
-    if (routedNonCatalogProject) return true
     return detection.id !== null && !detection.ambiguous && detection.confident
   }
 

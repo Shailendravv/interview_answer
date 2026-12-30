@@ -136,6 +136,7 @@ describe('end-to-end latency (track C)', () => {
       commits.push({ text, t: performance.now() })
       void orchestrator.processTranscript(text)
     })
+    audio.setOnTentativeTranscript((text) => void orchestrator.speculate(text))
     audio.setOnSpeechStart(() => path!.llm.preconnect())
     const tracerReports: { stages: Record<string, number>; genId: number }[] = []
     const realReport = latencyTracer.report.bind(latencyTracer)

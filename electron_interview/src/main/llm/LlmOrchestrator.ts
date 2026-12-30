@@ -132,7 +132,7 @@ export class LlmOrchestrator {
     }
   }
 
-  async stop(): Promise<void> {
+  stop(): void {
     this.ollamaService.stop()
   }
 }

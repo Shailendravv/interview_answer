@@ -44,16 +44,25 @@ const MAX_CONTINUATION_SEGMENTS = 4
 // commit waits this long (once per utterance) for speech-start to confirm it.
 // Silence after a finished question never triggers it, so latency is unchanged.
 const ACTIVITY_HOLD_MS = 300
+// Stop waits for the worker's last segment; a hung worker is dropped after this.
+const STOP_FLUSH_TIMEOUT_MS = 1000
+// The GPU clocks down after ~2-4 s without work (see WhisperServerProvider.warmUp).
+const WARM_UP_INTERVAL_MS = 1500
 
 export class AudioService {
   private isCapturing = false
   private window: BrowserWindow | null = null
   private worker: Worker | null = null
   private workerReady = false
+  private warmUpTimer: ReturnType<typeof setInterval> | null = null
+  private stopTimer: ReturnType<typeof setTimeout> | null = null
+  /** The flush after Stop produced a segment, so its transcript is still due. */
+  private stopSegmentFed = false
   private stt: STTEngine
   private sentenceDetector: SentenceDetector
   private onFinalTranscript: TranscriptCallback | null = null
   private onSpeechStart: (() => void) | null = null
+  private onTentativeTranscript: ((text: string | null) => void) | null = null
   /** True between a VAD speech onset and the segment close that ends it. */
   private speechInProgress = false
   private pendingUtterance: string | null = null
@@ -98,6 +107,14 @@ export class AudioService {
 
   setOnFinalTranscript(cb: TranscriptCallback): void {
     this.onFinalTranscript = cb
+  }
+
+  /**
+   * Fired with a question that will be committed unless the speaker carries on,
+   * and with null when they do (or a new capture starts).
+   */
+  setOnTentativeTranscript(cb: (text: string | null) => void): void {
+    this.onTentativeTranscript = cb
   }
 
   /** Fired when the VAD detects speech, before any transcript exists. */
@@ -147,10 +164,14 @@ export class AudioService {
     this.clearContinuationTimeout()
     this.clearCommitTimer()
     this.pendingUtterance = null
+    this.onTentativeTranscript?.(null)
     this.continuationCount = 0
     this.speechInProgress = false
     this.utteranceAudio = []
     this.awaitingJoinedTranscript = false
+
+    // A worker still flushing for the previous Stop must not feed this session.
+    this.dropWorker()
 
     // If the engine is still loading (started at launch), wait for it before feeding audio.
     try {
@@ -210,13 +231,12 @@ export class AudioService {
   }
 
   private spawnWorker(): void {
-    if (this.worker) {
-      this.worker.terminate()
-    }
+    this.dropWorker()
 
-    this.worker = new Worker(join(__dirname, 'audioWorker.js'))
+    const worker = new Worker(join(__dirname, 'audioWorker.js'))
+    this.worker = worker
 
-    this.worker.postMessage({
+    worker.postMessage({
       type: 'config',
       config: {
         hangoverMs: this.sttConfig.vadHangoverMs ?? 350,
@@ -225,17 +245,46 @@ export class AudioService {
       }
     })
 
-    this.worker.on('message', (msg: WorkerMessage) => this.handleWorkerMessage(msg))
-
-    this.worker.on('error', (err) => {
-      console.error('Audio worker thread error:', err)
-      this.workerReady = false
+    worker.on('message', (msg: WorkerMessage) => {
+      if (this.worker === worker) this.handleWorkerMessage(msg)
     })
+
+    worker.on('error', (err) => {
+      console.error('Audio worker thread error:', err)
+      if (this.worker === worker) this.workerReady = false
+    })
+  }
+
+  private startWarmUps(): void {
+    this.stopWarmUps()
+    this.stt?.warmUp?.()
+    this.warmUpTimer = setInterval(() => this.stt?.warmUp?.(), WARM_UP_INTERVAL_MS)
+  }
+
+  private stopWarmUps(): void {
+    if (this.warmUpTimer) clearInterval(this.warmUpTimer)
+    this.warmUpTimer = null
+  }
+
+  private dropWorker(): void {
+    this.stopWarmUps()
+    if (this.stopTimer) {
+      clearTimeout(this.stopTimer)
+      this.stopTimer = null
+    }
+    this.worker?.terminate()
+    this.worker = null
+    this.workerReady = false
   }
 
   private handleWorkerMessage(msg: WorkerMessage): void {
     if (msg.type === 'ready') {
       this.workerReady = true
+      return
+    }
+
+    if (msg.type === 'flushed') {
+      this.finishStop()
       return
     }
 
@@ -250,10 +299,12 @@ export class AudioService {
 
     if (msg.type === 'speech-start') {
       this.speechInProgress = true
+      this.startWarmUps()
       // The speaker resumed inside the grace window, so a transcript waiting to
       // commit is only half a question. Keep holding it and merge what follows.
       if (this.commitTimer) {
         this.clearCommitTimer()
+        this.onTentativeTranscript?.(null)
         this.continuationCount++
         this.armContinuationTimeout()
       }
@@ -264,7 +315,12 @@ export class AudioService {
     if (msg.type === 'segment' && msg.data) {
       // Only a hangover close means the speaker actually stopped; a cap split
       // happens mid-sentence with speech still running.
+      if (msg.meta?.reason !== 'cap') this.stopWarmUps()
       if (msg.meta?.reason === 'silence') this.speechInProgress = false
+      if (msg.meta?.reason === 'flush') {
+        this.speechInProgress = false
+        this.stopSegmentFed = true
+      }
       this.lastEndOfSpeechAt = Date.now() - (msg.meta?.trailingSilenceMs ?? 0)
       // A new pause starts: it gets its own onset-hint hold.
       this.activityHoldUsed = false
@@ -287,11 +343,28 @@ export class AudioService {
 
   private stopCapture(): void {
     this.isCapturing = false
-    this.worker?.postMessage({ type: 'flush' })
-
+    this.stopSegmentFed = false
     this.stt?.finalize()
+    this.sendStatus('idle')
 
+    if (!this.worker) {
+      this.finishStop()
+      return
+    }
+    // The speaker may have stopped less than a VAD hangover ago, so the worker
+    // can still hold the whole question. Keep it alive until it hands that over.
+    this.worker.postMessage({ type: 'flush' })
+    if (this.stopTimer) clearTimeout(this.stopTimer)
+    this.stopTimer = setTimeout(() => this.finishStop(), STOP_FLUSH_TIMEOUT_MS)
+  }
+
+  private finishStop(): void {
+    this.dropWorker()
     this.speechInProgress = false
+    // The transcript of the last segment is on its way; it merges with any held
+    // text and commits through the normal timers.
+    if (this.stopSegmentFed) return
+
     const leftover = this.sentenceDetector.flush()
     const held = this.pendingUtterance
     const finalText = leftover && held ? mergeTranscript(held, leftover) : leftover || held
@@ -304,12 +377,6 @@ export class AudioService {
       this.pendingUtterance = null
       this.continuationCount = 0
     }
-
-    this.worker?.terminate()
-    this.worker = null
-    this.workerReady = false
-
-    this.sendStatus('idle')
   }
 
   /**
@@ -394,6 +461,7 @@ export class AudioService {
 
     if (this.debug) console.log(`[stt] holding ${remaining}ms for a possible continuation`)
     this.scheduleCommit(remaining)
+    this.onTentativeTranscript?.(merged)
   }
 
   private scheduleCommit(delayMs: number): void {
@@ -450,8 +518,7 @@ export class AudioService {
 
   destroy(): void {
     this.isCapturing = false
-    this.worker?.terminate()
-    this.worker = null
+    this.dropWorker()
     this.stt?.stop()
   }
 }

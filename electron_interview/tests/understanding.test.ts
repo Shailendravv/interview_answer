@@ -12,10 +12,6 @@ vi.mock('../src/main/db/DatabaseService', () => ({
     close(): void {}
   }
 }))
-vi.mock('../src/main/docs/ProjectDocsService', () => ({ ProjectDocsService: class {} }))
-vi.mock('../src/main/docs/RetrievalService', () => ({
-  RetrievalService: class { async retrieve(): Promise<[]> { return [] } }
-}))
 
 import { RouterService } from '../src/main/llm/RouterService'
 import { isChitChat } from '../src/main/orchestrator/chitChat'
@@ -80,7 +76,7 @@ function setup() {
       })()
     }
   }
-  const llm = { getRouter: () => ({}), getGenerationChain: () => chain, onFallback: () => {}, ollamaService: { getBaseUrl: () => '' } }
+  const llm = { getRouter: () => ({}), getGenerationChain: () => chain, onFallback: () => {} }
   const catalog = {
     getKeywordEntries: () => [{ project: 'billing', patterns: [{ regex: /\bbilling (?:validation|platform)\b/i, strong: true }] }],
     listProjectsForPrompt: () => 'billing',

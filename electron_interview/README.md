@@ -48,7 +48,7 @@ cp .env.example .env
 | `STT_MODE` | No | `whisper` | STT engine: `whisper`, `parakeet`, or `deepgram` |
 | `DEEPGRAM_API_KEY` | For Deepgram | — | Deepgram Nova-2 API key. If set, overrides `STT_MODE` to `deepgram` |
 | `PARAKEET_SERVER_URL` | For Parakeet | `http://localhost:5000/transcribe` | URL of your local Parakeet Flask server |
-| `WHISPER_MODEL_PATH` | No | `whisper.cpp/models/ggml-small.en.bin` | Path to whisper.cpp model file (auto-resolved to sibling `whisper.cpp/`) |
+| `WHISPER_MODEL_PATH` | No | `whisper.cpp/models/ggml-small.en-q5_1.bin` | Path to whisper.cpp model file (auto-resolved to sibling `whisper.cpp/`; falls back to `ggml-small.en.bin`) |
 | `WHISPER_BINARY_PATH` | No | `whisper.cpp/build/bin/Release/whisper-cli.exe` | Path to whisper-cli.exe (batch fallback) (auto-resolved to sibling `whisper.cpp/`) |
 | `WHISPER_SERVER_BINARY_PATH` | No | `whisper.cpp/build/bin/Release/whisper-server.exe` | Path to whisper-server.exe (persistent HTTP engine, lower latency) |
 | `WHISPER_SERVER_HOST` | No | `127.0.0.1` | whisper-server host |
@@ -87,7 +87,6 @@ Required models (auto-pulled on first run):
 
 ```bash
 ollama pull qwen2.5-coder:1.5b
-ollama pull nomic-embed-text
 ```
 
 Ensure the Ollama service is running:
@@ -144,6 +143,12 @@ Download a model (e.g., `small.en`):
 bash models/download-ggml-model.sh small.en
 ```
 
+Then make the quantized copy the app and the installer use (190 MB instead of 488 MB, same accuracy in `bench/`):
+
+```bash
+build/bin/Release/whisper-quantize.exe models/ggml-small.en.bin models/ggml-small.en-q5_1.bin q5_1
+```
+
 If placed elsewhere, set paths in `.env`:
 
 ```env
@@ -160,7 +165,7 @@ If no binary or model is found, whisper is automatically skipped — no crash.
 - **Vulkan** (any GPU with a Vulkan driver; nothing extra at run time): needs `glslc`, the Vulkan headers and `vulkan-1.lib` at build time. Either install the LunarG Vulkan SDK (admin), or unpack these conda-forge packages into `whisper.cpp/.toolchains/vulkan/root` without admin: `shaderc`, `glslang`, `spirv-tools`, `spirv-headers`, `libvulkan-loader`, `libvulkan-headers`. Then, with `T=whisper.cpp/.toolchains/vulkan/root/Library`:
   `cmake -B build-vulkan -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_PREFIX_PATH=$T -DVulkan_INCLUDE_DIR=$T/include -DVulkan_LIBRARY=$T/lib/vulkan-1.lib -DVulkan_GLSLC_EXECUTABLE=$T/bin/glslc.exe && cmake --build build-vulkan --config Release --target whisper-server`.
   On hybrid laptops the app picks the discrete GPU itself (ggml-vulkan lists the integrated one first).
-- `npm run dist` bundles all three builds (`electron-builder.yml`); build the GPU ones first.
+- `npm run dist` bundles the Vulkan and CPU builds (`electron-builder.yml`); build both first. CUDA is for development only.
 
 **Packaged builds** ship `config/app.env` (secret-free defaults) as `resources/.env`. Put API keys and personal overrides in `%APPDATA%\<app>\.env`; they override the bundled defaults key by key.
 

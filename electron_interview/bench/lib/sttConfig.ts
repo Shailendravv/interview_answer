@@ -17,7 +17,7 @@ const DRIFT_MARKERS = [
   'Number(process.env.VAD_PREROLL_MS) || 300',
   'Number(process.env.VAD_MAX_SEGMENT_MS) || 8000',
   'Number(process.env.CONTINUATION_GRACE_MS) || 900',
-  '"ggml-small.en.bin"',
+  '["ggml-small.en-q5_1.bin", "ggml-small.en.bin"]',
   'binSubdir = isWindows ? ["build", "bin", "Release"]',
   'const dir = `build-${build}`;',
   'resolveGpuServerPath("cuda")',
@@ -69,7 +69,10 @@ export function evalSttConfig(): EvalSttConfig {
   const gpuBin = (build: 'cuda' | 'vulkan'): string => join(whisperDir, `build-${build}`, ...binSubdir, 'whisper-server' + exe)
 
   const modelPath =
-    process.env.EVAL_WHISPER_MODEL || process.env.WHISPER_MODEL_PATH || join(whisperDir, 'models', 'ggml-small.en.bin')
+    process.env.EVAL_WHISPER_MODEL ||
+    process.env.WHISPER_MODEL_PATH ||
+    ['ggml-small.en-q5_1.bin', 'ggml-small.en.bin'].map((name) => join(whisperDir, 'models', name)).find((p) => existsSync(p)) ||
+    ''
   const serverBinary = process.env.WHISPER_SERVER_BINARY_PATH || cpuBin('whisper-server')
   // Mirrors resolveGpuServerPath() in src/main/index.ts.
   const gpu = (process.env.WHISPER_GPU || '').toLowerCase()

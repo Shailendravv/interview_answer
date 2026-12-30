@@ -109,27 +109,23 @@ describe('RouterService.shouldInjectProjectContext', () => {
 
   it('a weak keyword hit must NOT hijack a generic conceptual question', () => {
     // "What is an AI Agent?" — 'agent' weakly matches agent-pulse.
-    expect(RouterService.shouldInjectProjectContext(weak, 'general', false)).toBe(false)
-    expect(RouterService.shouldInjectProjectContext(weak, 'coding', false)).toBe(false)
+    expect(RouterService.shouldInjectProjectContext(weak, 'general')).toBe(false)
+    expect(RouterService.shouldInjectProjectContext(weak, 'coding')).toBe(false)
   })
 
   it('a confident hit injects regardless of category', () => {
-    expect(RouterService.shouldInjectProjectContext(confident, 'general', false)).toBe(true)
-    expect(RouterService.shouldInjectProjectContext(confident, 'project_specific', false)).toBe(true)
+    expect(RouterService.shouldInjectProjectContext(confident, 'general')).toBe(true)
+    expect(RouterService.shouldInjectProjectContext(confident, 'project_specific')).toBe(true)
   })
 
   it('project_specific category always injects (route owns intent)', () => {
-    expect(RouterService.shouldInjectProjectContext(none, 'project_specific', false)).toBe(true)
-    expect(RouterService.shouldInjectProjectContext(weak, 'project_specific', false)).toBe(true)
-  })
-
-  it('routed non-catalog project injects even without keyword confidence', () => {
-    expect(RouterService.shouldInjectProjectContext(none, 'general', true)).toBe(true)
+    expect(RouterService.shouldInjectProjectContext(none, 'project_specific')).toBe(true)
+    expect(RouterService.shouldInjectProjectContext(weak, 'project_specific')).toBe(true)
   })
 
   it('ambiguous detection never injects', () => {
     expect(
-      RouterService.shouldInjectProjectContext({ id: null, confident: false, ambiguous: true }, 'general', false)
+      RouterService.shouldInjectProjectContext({ id: null, confident: false, ambiguous: true }, 'general')
     ).toBe(false)
   })
 })

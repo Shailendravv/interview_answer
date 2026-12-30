@@ -60,6 +60,20 @@ describe('ContextService.buildPrompt', () => {
     expect(built.turns[1].content.endsWith('…')).toBe(false)
   })
 
+  it.each([
+    ['prose with hyphens and slashes', '- A follow-up on CI/CD; it is well-known.\n', 1000],
+    ['fenced code', '```js\nconst a = () => { return 1 }\n```\n', 2000]
+  ])('estimates %s at its own rate', async (_label, line, tokens) => {
+    const ctx = new ContextService(makeDb())
+    await ctx.startNewInterview('test')
+    const answer = line.repeat(Math.ceil(4000 / line.length)).slice(0, 4000)
+    await ctx.addInteraction('Q?', answer)
+    const withHistory = (await ctx.buildPrompt('Next?', [])).tokenCount
+    await ctx.startNewInterview('empty')
+    const without = (await ctx.buildPrompt('Next?', [])).tokenCount
+    expect(withHistory - without).toBe(tokens + 1) // + "Q?"
+  })
+
   it('stays within the token budget by dropping the oldest pairs that do not fit', async () => {
     const ctx = new ContextService(makeDb())
     await ctx.startNewInterview('test')

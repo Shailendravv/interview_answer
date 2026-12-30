@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events'
+import { createServer, AddressInfo } from 'net'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { WhisperServerProvider, pickVulkanDevice } from '../src/main/stt/WhisperServerProvider'
 
@@ -112,7 +113,30 @@ describe('WhisperServerProvider', () => {
     expect(mocks.spawn).toHaveBeenCalledTimes(1)
   })
 
-  it('stop() then start() reuses a still-healthy server instead of respawning', async () => {
+  it('never adopts a server it did not start', async () => {
+    // Something else already answers /health on the configured port.
+    const other = createServer()
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    const taken = (other.address() as AddressInfo).port
+    mocks.fetch.mockImplementation(async () => okJson({ status: 'ok' }))
+    try {
+      const provider = new WhisperServerProvider({
+        modelPath: '/models/ggml-small.en.bin',
+        binaryPath: 'whisper-server',
+        port: taken
+      })
+      await provider.start()
+      expect(mocks.spawn).toHaveBeenCalledTimes(1)
+      const args = mocks.spawn.mock.calls[0][1] as string[]
+      const used = args[args.indexOf('--port') + 1]
+      expect(used).not.toBe(String(taken))
+      expect(String(mocks.fetch.mock.calls.at(-1)![0])).toBe(`http://127.0.0.1:${used}/health`)
+    } finally {
+      other.close()
+    }
+  })
+
+  it('stop() then start() spawns a new server and transcribes with it', async () => {
     const provider = makeProvider()
     const events: { text: string; isFinal: boolean }[] = []
     provider.on('transcript', (text, isFinal) => events.push({ text, isFinal }))
@@ -122,7 +146,7 @@ describe('WhisperServerProvider', () => {
     provider.stop()
     await provider.start()
 
-    expect(mocks.spawn).toHaveBeenCalledTimes(1)
+    expect(mocks.spawn).toHaveBeenCalledTimes(2)
 
     provider.feedAudioChunk(bytes(16000))
     await vi.waitFor(() => expect(events).toHaveLength(1))
@@ -339,6 +363,50 @@ describe('WhisperServerProvider', () => {
       await provider.start()
       const inference = mocks.fetch.mock.calls.filter((c) => String(c[0]).includes('/inference'))
       expect(inference).toHaveLength(1)
+    })
+
+    it('warms the GPU without emitting a transcript, and leaves CPU builds alone', async () => {
+      const posts = (): number => mocks.fetch.mock.calls.filter(([url]) => String(url).includes('/inference')).length
+      const cpu = makeProvider()
+      await cpu.start()
+      await cpu.warmUp()
+      expect(posts()).toBe(0)
+      cpu.stop()
+
+      const gpu = new WhisperServerProvider({ modelPath: '/m.bin', binaryPath: 'whisper-server', selfTest: true })
+      const transcripts: string[] = []
+      gpu.on('transcript', (text) => transcripts.push(text))
+      await gpu.start()
+      const before = posts()
+      await Promise.all([gpu.warmUp(), gpu.warmUp()])
+      expect(posts()).toBe(before + 1)
+
+      gpu.feedAudioChunk(bytes(16000)) // a real request is now in flight
+      await gpu.warmUp()
+      expect(posts()).toBe(before + 2)
+      await vi.waitFor(() => expect(transcripts).toHaveLength(1))
+      gpu.stop()
+    })
+
+    it('drops a running warm-up when a real question arrives', async () => {
+      const provider = gpuProvider()
+      await provider.start()
+      const base = mocks.fetch.getMockImplementation()!
+      let dropped = false
+      mocks.fetch.mockImplementation((url: string, init?: RequestInit) => {
+        if (!url.includes('?silence')) return base(url, init)
+        return new Promise((_, reject) =>
+          init!.signal!.addEventListener('abort', () => {
+            dropped = true
+            reject(new Error('aborted'))
+          })
+        )
+      })
+      const warming = provider.warmUp()
+      provider.feedAudioChunk(bytes(16000))
+      await warming
+      expect(dropped).toBe(true)
+      provider.stop()
     })
 
     it('rejects start() and kills the server when the self-test fails', async () => {

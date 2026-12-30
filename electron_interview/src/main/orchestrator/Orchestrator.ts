@@ -4,9 +4,8 @@ import { RouterService, RouterOutput, configureProjectKeywords, setRouterProject
 import { LlmOrchestrator } from '../llm/LlmOrchestrator'
 import { ContextService, PromptTurn } from '../context/ContextService'
 import { DatabaseService } from '../db/DatabaseService'
-import { RetrievalService } from '../docs/RetrievalService'
-import { ProjectDocsService } from '../docs/ProjectDocsService'
 import { ProjectCatalogService } from '../docs/ProjectCatalogService'
+import type { GenerationRequest } from '../llm/LlmProvider'
 import { TokenBatcher } from '../llm/TokenBatcher'
 import { SYSTEM_PROMPTS, NO_PROJECT_MESSAGE, answerPrefill, formatReminder } from './SystemPrompts'
 import { AnswerSanitizer } from '../context/AnswerSanitizer'
@@ -20,10 +19,31 @@ const GENERIC_QUERY_PATTERN = /^(everything|explain|tell me more|tell me about i
 
 export type TranscriptSource = 'stt' | 'user'
 
+type Detection = ReturnType<typeof RouterService.detectProjectScored>
+
+interface AnswerPlan {
+  isQuestion: boolean
+  route: RouterOutput
+  detection: Detection
+  pinnedProjectId: string | null
+  resolved: { projectId: string | null; switched: boolean }
+  promptQuery: string
+  contextTexts: string[]
+  needsProjectSelection: boolean
+}
+
+/** An answer started before its question was committed. Nothing is shown yet. */
+interface Speculation {
+  /** The exact prompt; the commit may only take over an identical one. */
+  key: string
+  abort: AbortController
+  first: Promise<IteratorResult<string, unknown>>
+  gen: AsyncGenerator<string, unknown, void>
+}
+
 export class Orchestrator {
   private routerService: RouterService
   private contextService: ContextService
-  private retrievalService: RetrievalService
   private dbService: DatabaseService
   private llmOrchestrator: LlmOrchestrator
   private window: BrowserWindow | null = null
@@ -39,6 +59,9 @@ export class Orchestrator {
   private maxTokens: number
   private temperature: number
   private groundedTemperature: number
+  private routerLlmEnabled: boolean
+  private speculation: Speculation | null = null
+  private speculationId = 0
 
   constructor(
     llmOrchestrator: LlmOrchestrator,
@@ -58,15 +81,12 @@ export class Orchestrator {
     // naming tech absent from the context in the bench prompt experiment
     // (12/20 -> 6/20) and lowered it in the full suite (9/20 -> 7/20).
     this.groundedTemperature = options.groundedTemperature ?? 0.3
+    this.routerLlmEnabled = options.routerLlmEnabled ?? false
     this.routerService = new RouterService(llmOrchestrator.getRouter(), {
-      llmEnabled: options.routerLlmEnabled ?? false
+      llmEnabled: this.routerLlmEnabled
     })
     this.dbService = new DatabaseService()
     this.contextService = new ContextService(this.dbService)
-
-    const ollamaBaseUrl = llmOrchestrator['ollamaService']?.getBaseUrl() || 'http://localhost:11434'
-    const projectDocsService = new ProjectDocsService(ollamaBaseUrl)
-    this.retrievalService = new RetrievalService(projectDocsService)
 
     this.configureRouter()
     this.projectCatalog.onUpdate(() => this.configureRouter())
@@ -87,6 +107,7 @@ export class Orchestrator {
   }
 
   setGenerationModel(model: 'ollama' | 'groq'): void {
+    this.cancelSpeculation()
     this.llmOrchestrator.setGenerationModel(model)
   }
 
@@ -150,105 +171,11 @@ export class Orchestrator {
     try {
       this.sendStatus('processing')
 
-      const pinnedProjectId = this.activeProjectId
-      const detection = RouterService.detectProjectScored(transcript)
-
-      // Resolve which project (if any) this turn is about, honoring the
-      // decision table: pinned unless explicitly/confidently overridden.
-      const resolved = this.resolveProject(pinnedProjectId, detection)
-
-      // Speculative vector retrieval only for projects not in the JSON catalog.
-      const speculativeProjectId =
-        resolved.projectId && !this.projectCatalog.has(resolved.projectId)
-          ? resolved.projectId
-          : null
-      const speculativeRetrieval = speculativeProjectId
-        ? this.retrievalService.retrieve(transcript, speculativeProjectId).catch(() => [] as { text: string; score: number }[])
-        : Promise.resolve([] as { text: string; score: number }[])
-
-      const [routeResult0, speculativeDocs] = await Promise.all([
-        this.routerService.route(transcript),
-        speculativeRetrieval
-      ])
-
-      if (!routeResult0.is_question) return
-      let routeResult = routeResult0
-
-      // Generic follow-ups ("everything", "explain") answer the active
-      // project instead of drifting to the last history topic.
-      if (
-        GENERIC_QUERY_PATTERN.test(routeResult.refined_query.trim()) ||
-        GENERIC_QUERY_PATTERN.test(transcript.trim())
-      ) {
-        const targetProject = resolved.projectId
-        if (targetProject) {
-          const project = this.projectCatalog.getById(targetProject)
-          routeResult = {
-            ...routeResult,
-            category: 'project_specific',
-            refined_query: `Explain the ${project?.title ?? 'selected project'} comprehensively.`
-          }
-        }
-      } else if (
-        detection.id === null &&
-        (RouterService.referencesActiveProject(routeResult.refined_query) ||
-          RouterService.referencesActiveProject(transcript))
-      ) {
-        // Pronominal reference ("explain this project architecture") names no
-        // keyword, so detection sees nothing and heuristic routing classifies
-        // it as system_design/general — the model then answers with no
-        // [PROJECT CONTEXT] and hallucinates. Force the pinned project; when
-        // nothing is pinned, project_specific routes to the clarify block
-        // instead of an invented answer.
-        routeResult = { ...routeResult, category: 'project_specific' }
-      }
-
-      const routedNonCatalogProject =
-        routeResult.project_id && !this.projectCatalog.has(routeResult.project_id)
-      const isProjectQuery = RouterService.shouldInjectProjectContext(
-        detection,
-        routeResult.category,
-        Boolean(routedNonCatalogProject)
-      )
-
-      let contextTexts: string[] = []
-      let needsProjectSelection = false
-      let promptQuery = routeResult.refined_query
-
-      if (isProjectQuery) {
-        const projectId = resolved.projectId ?? routeResult.project_id
-        const block = projectId && this.projectCatalog.has(projectId)
-          ? this.projectCatalog.getPromptBlock(projectId)
-          : undefined
-        if (block) {
-          contextTexts = [block]
-          // "Explain that project" / "the selected project" does not tell the
-          // local model which project is meant: with the block injected it
-          // still asked "which project is it?" in 3/3 runs. Naming the
-          // project in the question turn fixed that (3/3 answered).
-          const title = this.projectCatalog.getById(projectId!)?.title
-          if (title) promptQuery = `${promptQuery} (Project: ${title})`
-          // A named project's facts belong in the project template. Routed by
-          // keyword to system_design instead, the mandated "## Database"
-          // section made the model invent databases for the project
-          // (MongoDB/PostgreSQL in 5/5 bench runs of one question). The
-          // behavioral STAR template stays: it is grounded in the context too.
-          if (routeResult.category === 'coding' || routeResult.category === 'system_design' || routeResult.category === 'general') {
-            routeResult = { ...routeResult, category: 'project_specific' }
-          }
-        } else if (projectId && !this.projectCatalog.has(projectId)) {
-          const fallbackDocs = speculativeProjectId === projectId && speculativeDocs.length > 0
-            ? speculativeDocs
-            : await this.retrievalService.retrieve(routeResult.refined_query, projectId)
-          contextTexts = fallbackDocs.map((d) => d.text)
-        } else if (routeResult.category === 'project_specific') {
-          // A question about "your project" with nothing pinned or named.
-          // The model was asked to reply with a fixed sentence here and did
-          // so in only 3/5 measured runs (the others invented a project), so
-          // the reply is now deterministic.
-          needsProjectSelection = true
-        }
-      }
+      const plan = await this.planAnswer(transcript)
+      // Even a remark that is not a question can name the project to pin.
+      this.applyProjectSwitch(plan)
+      if (!plan.isQuestion) return
+      const { route: routeResult, detection, pinnedProjectId, resolved, contextTexts } = plan
 
       console.log('[route]', JSON.stringify({
         ...(sttDebugEnabled() && { transcript: transcript.slice(0, 140), refined_query: routeResult.refined_query }),
@@ -264,13 +191,13 @@ export class Orchestrator {
         }
       }))
 
-      if (needsProjectSelection) {
+      if (plan.needsProjectSelection) {
         this.respondWithoutModel(transcript, NO_PROJECT_MESSAGE, genId)
         return
       }
 
       const { systemExtra, turns } = await this.contextService.buildPrompt(
-        promptQuery,
+        plan.promptQuery,
         contextTexts
       )
 
@@ -291,12 +218,150 @@ export class Orchestrator {
       this.window?.webContents.send(IPC.ANSWER_ERROR, describeError(err))
     } finally {
       if (this.tokenBatcher.isActive(genId)) {
+        this.cancelSpeculation()
         this.isProcessing = false
         this.lastProcessedTranscript = null
         this.sendStatus('idle')
         this.drainQueuedTranscript()
       }
     }
+  }
+
+  /**
+   * Routes a transcript and picks its project context. No side effects: it also
+   * runs for speculative answers, whose question may never be committed.
+   */
+  private async planAnswer(transcript: string): Promise<AnswerPlan> {
+    const pinnedProjectId = this.activeProjectId
+    const detection = RouterService.detectProjectScored(transcript)
+
+    // Resolve which project (if any) this turn is about, honoring the
+    // decision table: pinned unless explicitly/confidently overridden.
+    const resolved = this.resolveProject(pinnedProjectId, detection)
+
+    let routeResult = await this.routerService.route(transcript)
+
+    // Generic follow-ups ("everything", "explain") answer the active
+    // project instead of drifting to the last history topic.
+    if (
+      GENERIC_QUERY_PATTERN.test(routeResult.refined_query.trim()) ||
+      GENERIC_QUERY_PATTERN.test(transcript.trim())
+    ) {
+      const targetProject = resolved.projectId
+      if (targetProject) {
+        const project = this.projectCatalog.getById(targetProject)
+        routeResult = {
+          ...routeResult,
+          category: 'project_specific',
+          refined_query: `Explain the ${project?.title ?? 'selected project'} comprehensively.`
+        }
+      }
+    } else if (
+      detection.id === null &&
+      (RouterService.referencesActiveProject(routeResult.refined_query) ||
+        RouterService.referencesActiveProject(transcript))
+    ) {
+      // Pronominal reference ("explain this project architecture") names no
+      // keyword, so detection sees nothing and heuristic routing classifies
+      // it as system_design/general — the model then answers with no
+      // [PROJECT CONTEXT] and hallucinates. Force the pinned project; when
+      // nothing is pinned, project_specific routes to the clarify block
+      // instead of an invented answer.
+      routeResult = { ...routeResult, category: 'project_specific' }
+    }
+
+    const isProjectQuery = RouterService.shouldInjectProjectContext(detection, routeResult.category)
+
+    let contextTexts: string[] = []
+    let needsProjectSelection = false
+    let promptQuery = routeResult.refined_query
+
+    if (isProjectQuery) {
+      const projectId = resolved.projectId ?? routeResult.project_id
+      const block = projectId && this.projectCatalog.has(projectId)
+        ? this.projectCatalog.getPromptBlock(projectId)
+        : undefined
+      if (block) {
+        contextTexts = [block]
+        // "Explain that project" / "the selected project" does not tell the
+        // local model which project is meant: with the block injected it
+        // still asked "which project is it?" in 3/3 runs. Naming the
+        // project in the question turn fixed that (3/3 answered).
+        const title = this.projectCatalog.getById(projectId!)?.title
+        if (title) promptQuery = `${promptQuery} (Project: ${title})`
+        // A named project's facts belong in the project template. Routed by
+        // keyword to system_design instead, the mandated "## Database"
+        // section made the model invent databases for the project
+        // (MongoDB/PostgreSQL in 5/5 bench runs of one question). The
+        // behavioral STAR template stays: it is grounded in the context too.
+        if (routeResult.category === 'coding' || routeResult.category === 'system_design' || routeResult.category === 'general') {
+          routeResult = { ...routeResult, category: 'project_specific' }
+        }
+      } else if (routeResult.category === 'project_specific') {
+        // A question about "your project" with nothing pinned or named, or
+        // with a project that is no longer in the catalog.
+        // The model was asked to reply with a fixed sentence here and did
+        // so in only 3/5 measured runs (the others invented a project), so
+        // the reply is now deterministic.
+        needsProjectSelection = true
+      }
+    }
+
+    return { isQuestion: routeResult.is_question, route: routeResult, detection, pinnedProjectId, resolved, promptQuery, contextTexts, needsProjectSelection }
+  }
+
+  /**
+   * Starts answering a question that is still waiting out the continuation
+   * window, so the model's start-up time overlaps that wait. processTranscript()
+   * takes the answer over if the question is committed unchanged; null (the
+   * speaker carried on) or a different text discards it.
+   *
+   * Local Ollama only: on Groq a discarded answer would spend the rate limit.
+   */
+  async speculate(transcript: string | null): Promise<void> {
+    this.cancelSpeculation()
+    if (!transcript || this.isProcessing || this.routerLlmEnabled || isChitChat(transcript)) return
+    if (this.llmOrchestrator.getGenerationModel() !== 'ollama') return
+
+    const id = this.speculationId
+    const plan = await this.planAnswer(transcript)
+    if (!plan.isQuestion || plan.needsProjectSelection) return
+    const { systemExtra, turns } = await this.contextService.buildPrompt(plan.promptQuery, plan.contextTexts)
+    if (id !== this.speculationId || this.isProcessing) return
+
+    const { request } = this.buildRequest(plan.route, systemExtra, turns, plan.contextTexts.length > 0)
+    const abort = new AbortController()
+    const gen = this.llmOrchestrator.getGenerationChain().generate({ ...request, signal: abort.signal })
+    // The first next() sends the request; later tokens wait in the stream.
+    const first = gen.next()
+    first.catch(() => {}) // reported when, and only if, the answer is taken over
+    this.speculation = { key: JSON.stringify(request), abort, first, gen }
+  }
+
+  private cancelSpeculation(): void {
+    this.speculationId++
+    const spec = this.speculation
+    this.speculation = null
+    if (!spec) return
+    spec.abort.abort()
+    spec.gen.return(undefined).catch(() => {})
+  }
+
+  /** The speculative answer to exactly this request, or null (and it is dropped). */
+  private takeSpeculation(request: GenerationRequest, signal?: AbortSignal): AsyncGenerator<string, unknown, void> | null {
+    const spec = this.speculation
+    if (!spec || spec.key !== JSON.stringify(request)) {
+      this.cancelSpeculation()
+      return null
+    }
+    this.speculation = null
+    signal?.addEventListener('abort', () => spec.abort.abort(), { once: true })
+    return (async function* () {
+      const first = await spec.first
+      if (first.done) return
+      yield first.value
+      yield* spec.gen
+    })()
   }
 
   /** Runs a question that arrived while an answer was still streaming. */
@@ -322,21 +387,25 @@ export class Orchestrator {
       return { projectId: pinnedProjectId, switched: false }
     }
     if (pinnedProjectId !== null && detection.confident) {
-      this.activeProjectId = detection.id
-      console.log('[project] switched', JSON.stringify({ from: pinnedProjectId, to: detection.id }))
       return { projectId: detection.id, switched: true }
     }
     if (pinnedProjectId !== null && !detection.confident) {
-      console.log('[project] weak mention ignored', JSON.stringify({ mentioned: detection.id, pinned: pinnedProjectId }))
       return { projectId: pinnedProjectId, switched: false }
     }
     if (detection.confident) {
-      this.activeProjectId = detection.id
-      console.log('[project] first pin', JSON.stringify({ to: detection.id }))
       return { projectId: detection.id, switched: true }
     }
     // No pinned project + weak single-token mention → one-turn override, non-sticky.
     return { projectId: detection.id, switched: false }
+  }
+
+  private applyProjectSwitch({ pinnedProjectId: from, resolved, detection }: AnswerPlan): void {
+    if (resolved.switched) {
+      this.activeProjectId = resolved.projectId
+      console.log(from ? '[project] switched' : '[project] first pin', JSON.stringify({ from, to: resolved.projectId }))
+    } else if (from !== null && detection.id !== null && detection.id !== from && !detection.ambiguous) {
+      console.log('[project] weak mention ignored', JSON.stringify({ mentioned: detection.id, pinned: from }))
+    }
   }
 
   /** Shows a fixed reply through the normal answer channel, without the LLM. */
@@ -357,19 +426,12 @@ export class Orchestrator {
     this.tokenBatcher.flush(genId)
   }
 
-  private async generateAndStream(
+  private buildRequest(
     route: RouterOutput,
     systemExtra: string,
     turns: PromptTurn[],
-    transcript: string,
-    signal?: AbortSignal,
-    genId = 0,
-    grounded = false
-  ): Promise<string> {
-    if (!this.window) return ''
-    // A stale generation must not clobber the display of a newer question.
-    if (!this.tokenBatcher.isActive(genId)) return ''
-
+    grounded: boolean
+  ): { request: GenerationRequest; prefill: string } {
     const intro = this.projectCatalog.getIntroduction()
     const introBlock = intro?.summary
       ? `<about>\n${intro.summary}\n</about>\n`
@@ -399,19 +461,41 @@ export class Orchestrator {
           { role: 'assistant', content: prefill }
         ]
 
+    return {
+      request: {
+        model: route.category,
+        messages,
+        stream: true,
+        maxTokens: this.maxTokens,
+        temperature: grounded ? this.groundedTemperature : this.temperature
+      },
+      prefill
+    }
+  }
+
+  private async generateAndStream(
+    route: RouterOutput,
+    systemExtra: string,
+    turns: PromptTurn[],
+    transcript: string,
+    signal?: AbortSignal,
+    genId = 0,
+    grounded = false
+  ): Promise<string> {
+    if (!this.window) return ''
+    // A stale generation must not clobber the display of a newer question.
+    if (!this.tokenBatcher.isActive(genId)) return ''
+
+    const { request, prefill } = this.buildRequest(route, systemExtra, turns, grounded)
+
     this.window.webContents.send(IPC.ANSWER_RESET)
     this.window.webContents.send(IPC.TRANSCRIPT_FINAL, transcript)
 
     latencyTracer.mark(genId, 'T5')
 
-    const gen = this.llmOrchestrator.getGenerationChain().generate({
-      model: route.category,
-      messages,
-      stream: true,
-      maxTokens: this.maxTokens,
-      temperature: grounded ? this.groundedTemperature : this.temperature,
-      signal
-    })
+    const gen =
+      this.takeSpeculation(request, signal) ??
+      this.llmOrchestrator.getGenerationChain().generate({ ...request, signal })
 
     // Defense-in-depth: strip prompt markers / history / question echoes the
     // model might reproduce (primary defense is the multi-turn prompt shape).
@@ -476,6 +560,7 @@ export class Orchestrator {
   }
 
   destroy(): void {
+    this.cancelSpeculation()
     this.dbService.close()
   }
 }

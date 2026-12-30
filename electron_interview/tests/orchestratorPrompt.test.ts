@@ -12,10 +12,6 @@ vi.mock('../src/main/db/DatabaseService', () => ({
     close(): void {}
   }
 }))
-vi.mock('../src/main/docs/ProjectDocsService', () => ({ ProjectDocsService: class {} }))
-vi.mock('../src/main/docs/RetrievalService', () => ({
-  RetrievalService: class { async retrieve(): Promise<[]> { return [] } }
-}))
 
 import { Orchestrator } from '../src/main/orchestrator/Orchestrator'
 import { NO_PROJECT_MESSAGE, answerPrefill, formatReminder, templateHeadings } from '../src/main/orchestrator/SystemPrompts'
@@ -23,7 +19,7 @@ import type { GenerationRequest } from '../src/main/llm/LlmProvider'
 
 const BILLING_BLOCK = 'PROJECT: Billing Platform\nTECH: FastAPI'
 
-function setup(modelOutput: string[], options: { maxTokens?: number; temperature?: number } = {}) {
+function setup(modelOutput: string[], options: { maxTokens?: number; temperature?: number; model?: string } = {}) {
   const requests: GenerationRequest[] = []
   const chain = {
     generate: (req: GenerationRequest) => {
@@ -37,8 +33,8 @@ function setup(modelOutput: string[], options: { maxTokens?: number; temperature
   const llm = {
     getRouter: () => ({}),
     getGenerationChain: () => chain,
-    onFallback: () => {},
-    ollamaService: { getBaseUrl: () => 'http://127.0.0.1:11434' }
+    getGenerationModel: () => options.model ?? 'ollama',
+    onFallback: () => {}
   }
   const catalog = {
     getKeywordEntries: () => [],
@@ -185,5 +181,62 @@ describe('generationOptionsFromEnv', () => {
       temperature: undefined,
       groundedTemperature: undefined
     })
+  })
+})
+
+describe('Orchestrator speculative answers', () => {
+  const Q = 'What is a closure?'
+
+  it('shows nothing until the question is committed, then uses the one request', async () => {
+    const { orchestrator, requests, sent, answer } = setup(['A closure ', 'keeps scope.\n'])
+    await orchestrator.startInterview()
+    await orchestrator.speculate(Q)
+    expect(requests).toHaveLength(1)
+    expect(sent).toEqual([])
+
+    await orchestrator.processTranscript(Q)
+    expect(requests).toHaveLength(1)
+    expect(answer()).toBe('## Answer\nA closure keeps scope.\n')
+    expect(sent.some((s) => s.channel === 'answer:done')).toBe(true)
+  })
+
+  it('discards the answer when the committed question differs', async () => {
+    const { orchestrator, requests, answer } = setup(['ok\n'])
+    await orchestrator.startInterview()
+    await orchestrator.speculate('What is the difference?')
+    await orchestrator.processTranscript('What is the difference between a process and a thread?')
+    expect(requests).toHaveLength(2)
+    expect(requests[0].signal?.aborted).toBe(true)
+    expect(requests[1].signal?.aborted).toBe(false)
+    expect(answer()).toBe('## Answer\nok\n')
+  })
+
+  it('stops the request when the speaker carries on, without pinning or storing anything', async () => {
+    const { orchestrator, requests, sent } = setup(['ok\n'])
+    await orchestrator.startInterview()
+    await orchestrator.speculate(Q)
+    await orchestrator.speculate(null)
+    expect(requests[0].signal?.aborted).toBe(true)
+    expect(orchestrator.getActiveProject()).toBeNull()
+    expect(sent).toEqual([])
+
+    await orchestrator.processTranscript('What is a hash map?')
+    expect(requests[1].messages.filter((m) => m.role === 'user')).toHaveLength(1) // no history
+  })
+
+  it('does not speculate on Groq, chit-chat, or while an answer is streaming', async () => {
+    const groq = setup(['ok\n'], { model: 'groq' })
+    await groq.orchestrator.startInterview()
+    await groq.orchestrator.speculate(Q)
+    expect(groq.requests).toHaveLength(0)
+
+    const { orchestrator, requests } = setup(['ok\n'])
+    await orchestrator.startInterview()
+    await orchestrator.speculate('Okay, great.')
+    expect(requests).toHaveLength(0)
+    const answering = orchestrator.processTranscript(Q)
+    await orchestrator.speculate('What is a hash map?')
+    await answering
+    expect(requests).toHaveLength(1)
   })
 })

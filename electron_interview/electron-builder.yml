@@ -5,6 +5,10 @@ directories:
   buildResources: build
 files:
   - out/**
+  - resources/tray-icon.png
+  # better-sqlite3's C sources; only its compiled .node file is used.
+  - "!**/node_modules/better-sqlite3/{deps,src}/**"
+electronLanguages: [en-US]
 asar: true
 asarUnpack:
   - "**/node_modules/better-sqlite3/**"
@@ -16,8 +20,9 @@ extraResources:
   # A blank template. The projects.json in the repo root is personal: never ship it.
   - from: config/projects.json
     to: projects.json
-  - from: ../whisper.cpp/models/ggml-small.en.bin
-    to: whisper.cpp/models/ggml-small.en.bin
+  # Made from ggml-small.en.bin with whisper-quantize (README).
+  - from: ../whisper.cpp/models/ggml-small.en-q5_1.bin
+    to: whisper.cpp/models/ggml-small.en-q5_1.bin
 # Code signing: electron-builder signs automatically when CSC_LINK (certificate
 # path/URL/base64) and CSC_KEY_PASSWORD are set in the environment. Use
 # WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD to keep the Windows certificate separate.
@@ -47,25 +52,18 @@ win:
       to: whisper.cpp/build/bin/Release/VCRUNTIME140_1.dll
     - from: ../whisper.cpp/build/bin/Release/VCOMP140.DLL
       to: whisper.cpp/build/bin/Release/VCOMP140.DLL
-    # GPU builds of whisper-server; the app tries CUDA, then Vulkan, then the
-    # CPU build above. Each start-up self-tests, so a machine that cannot run
-    # one falls through to the next. Build both before packaging (README).
+    # GPU build of whisper-server; the app tries it before the CPU build above.
+    # It self-tests at start-up, so a machine that cannot run it falls through.
+    # CUDA is not bundled: Vulkan was as fast on the same NVIDIA GPU and needs
+    # no toolkit.
     # Vulkan (~50 MB): any GPU with a Vulkan driver (NVIDIA, AMD, Intel). The
     # driver's vulkan-1.dll is used; never bundle one.
     - from: ../whisper.cpp/build-vulkan/bin/Release
       to: whisper.cpp/build-vulkan/bin/Release
       filter: [whisper-server.exe, "*.dll"]
-    # CUDA (~57 MB): only runs where CUDA 13 cuBLAS is installed (the toolkit);
-    # NVIDIA's ~500 MB cuBLAS is deliberately not bundled.
-    - from: ../whisper.cpp/build-cuda/bin/Release
-      to: whisper.cpp/build-cuda/bin/Release
-      filter: [whisper-server.exe, "*.dll"]
-    # The MSVC/OpenMP runtime next to each GPU build, as for the CPU build.
+    # The MSVC/OpenMP runtime next to the GPU build, as for the CPU build.
     - from: ../whisper.cpp/build/bin/Release
       to: whisper.cpp/build-vulkan/bin/Release
-      filter: [MSVCP140.dll, VCRUNTIME140.dll, VCRUNTIME140_1.dll, VCOMP140.DLL]
-    - from: ../whisper.cpp/build/bin/Release
-      to: whisper.cpp/build-cuda/bin/Release
       filter: [MSVCP140.dll, VCRUNTIME140.dll, VCRUNTIME140_1.dll, VCOMP140.DLL]
 # macOS: build on a Mac. No `arch` is set, so the build targets the host's
 # architecture -- the same one the whisper.cpp binaries below were compiled for.

@@ -23,6 +23,7 @@ import { ProjectCatalogService } from "./docs/ProjectCatalogService";
 import { IPC } from "../shared/ipcChannels";
 import { latencyTracer } from "./telemetry/LatencyTracer";
 import { generationOptionsFromEnv } from "./llm/generationOptions";
+import { describeError } from "./llm/errors";
 import { sttDebugEnabled } from "./sttDebug";
 
 // Installs from before the rename keep their data (.env, history, projects.json)
@@ -31,6 +32,14 @@ const legacyUserData = join(app.getPath("appData"), "Lenvo-vantage-service");
 if (!app.commandLine.hasSwitch("user-data-dir") && existsSync(legacyUserData)) {
   app.setPath("userData", legacyUserData);
 }
+
+// A second copy would compete for the database, the shortcut and the GPU. The
+// lock is per user-data folder, so it must come after the path is chosen.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on("second-instance", () => {
+  mainWindow?.show();
+  mainWindow?.focus();
+});
 
 // Persist every console.* call (main + renderer) to a rotating file so packaged
 // builds, which have no attached terminal, keep their diagnostics:
@@ -84,7 +93,7 @@ function whisperDirCandidates(): string[] {
 }
 
 // GPU builds of whisper-server, tried before the CPU build when present:
-//  - build-cuda   (NVIDIA + CUDA 13 runtime): ~8.2s -> ~0.2s per question on an
+//  - build-cuda   (NVIDIA + CUDA 13 runtime; not in the installer): ~8.2s -> ~0.2s per question on an
 //    RTX 3050 (bench/ STT baseline);
 //  - build-vulkan (any GPU with a Vulkan driver: NVIDIA, AMD, Intel).
 // A missing runtime or unsupported GPU fails the engine's start-up self-test
@@ -137,14 +146,17 @@ function resolveWhisperPaths(): WhisperPaths {
   const exeSuffix = isWindows ? ".exe" : "";
 
   for (const whisperDir of whisperDirCandidates()) {
-    const model = resolve(whisperDir, "models", "ggml-small.en.bin");
+    // The quantized model is what ships; a checkout may only have the original.
+    const model = ["ggml-small.en-q5_1.bin", "ggml-small.en.bin"]
+      .map((name) => resolve(whisperDir, "models", name))
+      .find((path) => existsSync(path));
     const cliBin = resolve(whisperDir, ...binSubdir, `whisper-cli${exeSuffix}`);
     const serverBin = resolve(
       whisperDir,
       ...binSubdir,
       `whisper-server${exeSuffix}`,
     );
-    if (existsSync(model)) {
+    if (model) {
       console.log("[whisper] Found model at:", model);
       console.log(
         "[whisper] CLI binary:",
@@ -166,7 +178,7 @@ function resolveWhisperPaths(): WhisperPaths {
     "[whisper] Could not find whisper.cpp model in any candidate dir",
   );
   return {
-    modelPath: envModel || "whisper.cpp/models/ggml-small.en.bin",
+    modelPath: envModel || "whisper.cpp/models/ggml-small.en-q5_1.bin",
     cliBinaryPath: envCli || "whisper-cli",
     serverBinaryPath: envServer || "whisper-server",
   };
@@ -263,6 +275,7 @@ const llmKeys = {
 let mainWindow: BrowserWindow | null = null;
 let audioService: AudioService | null = null;
 let orchestrator: Orchestrator | null = null;
+let llmOrchestrator: LlmOrchestrator | null = null;
 const historyService = new HistoryService();
 let trayService: TrayService | null = null;
 const projectCatalog = new ProjectCatalogService();
@@ -451,14 +464,15 @@ async function createWindow(): Promise<void> {
 
   // Start Ollama in the background: it can take minutes when a model has to be
   // pulled, and Start, the tray and the shortcut must work meanwhile.
-  const llmOrchestrator = new LlmOrchestrator(llmKeys);
-  llmOrchestrator
+  const llm = new LlmOrchestrator(llmKeys);
+  llmOrchestrator = llm;
+  llm
     .initialize()
     .then(() => console.log("LLM infrastructure ready"))
     .catch((err) => console.error("LLM init failed (degraded mode):", err));
 
   // Initialize orchestrator (LLM classifier router is opt-in: ROUTER_LLM_ENABLED=1)
-  orchestrator = new Orchestrator(llmOrchestrator, projectCatalog, {
+  orchestrator = new Orchestrator(llm, projectCatalog, {
     routerLlmEnabled: process.env.ROUTER_LLM_ENABLED === "1",
     ...generationOptionsFromEnv(),
   });
@@ -480,10 +494,17 @@ async function createWindow(): Promise<void> {
     orchestrator?.processTranscript(text);
   });
 
+  // Wire: question waiting out the continuation window → start its answer early
+  audioService.setOnTentativeTranscript((text) => {
+    orchestrator
+      ?.speculate(text)
+      .catch((err) => console.warn("[speculate] failed:", describeError(err)));
+  });
+
   // Wire: speech onset → warm the cloud socket while the question is still
   // being asked, so the TLS handshake is off the critical path.
   audioService.setOnSpeechStart(() => {
-    llmOrchestrator.preconnect();
+    llm.preconnect();
   });
 
   // Preload STT engine in the background so capture sessions start instantly.
@@ -547,6 +568,7 @@ app.whenReady().then(async () => {
 app.on("will-quit", () => {
   audioService?.destroy();
   orchestrator?.destroy();
+  llmOrchestrator?.stop();
   globalShortcut.unregisterAll();
   trayService?.destroy();
   projectCatalog.destroy();

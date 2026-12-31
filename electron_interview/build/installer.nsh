@@ -29,7 +29,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
 !define MODEL_MANIFEST "$PROFILE\.ollama\models\manifests\registry.ollama.ai\library\granite4.2\3b"
 
 !macro customWelcomePage
-  !define MUI_WELCOMEPAGE_TEXT "This installs Interview Assistant and everything it needs, for your Windows user only.$\r$\n$\r$\nThe answer model (2.2 GB) is downloaded during the installation, so please stay connected to the internet. This can take from a few minutes to an hour, depending on your connection.$\r$\n$\r$\nAt the end, speech recognition and answers are tested on this PC.$\r$\n$\r$\nClick Install to start."
+  !define MUI_WELCOMEPAGE_TEXT "This installs Interview Assistant and everything it needs, for your Windows user only.$\r$\n$\r$\nThe answer model (2.2 GB) is downloaded during the installation, so please stay connected to the internet. This can take from a few minutes to an hour, depending on your connection. If you skip it, the app downloads the model when you start it.$\r$\n$\r$\nAt the end, speech recognition and answers are tested on this PC.$\r$\n$\r$\nClick Install to start."
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW welcomeShow
   !insertmacro MUI_PAGE_WELCOME
 !macroend
@@ -59,7 +59,13 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
   ${EndIf}
 !macroend
 
+; Applies to the page after this macro, the installation itself.
+!macro customPageAfterChangeDir
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW installShow
+!macroend
+
 !macro customHeader
+  Var skipButton
   Var setupStatus
   Var setupProcess
   Var setupLog
@@ -70,7 +76,24 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
     SendMessage $0 ${WM_SETTEXT} 0 "STR:&Install"
   FunctionEnd
 
-  ; Reads what setup mode writes: percent ($R3), text ($R4) and its log file.
+  ; Adds the hidden "Skip download" button. Here, because only this thread handles
+  ; clicks. It is a check box that looks like a button: NSIS does not know its
+  ; clicks, but runAppSetup can ask whether it is pressed.
+  Function installShow
+    FindWindow $0 "#32770" "" $HWNDPARENT
+    System::Call '*(i 0, i 30, i 80, i 14) p .r1' ; left, top, width, height in dialog units
+    System::Call 'user32::MapDialogRect(p r0, p r1)'
+    System::Call '*$1(i .r2, i .r3, i .r4, i .r5)'
+    System::Free $1
+    ; WS_CHILD|WS_TABSTOP|BS_PUSHLIKE|BS_AUTOCHECKBOX
+    System::Call 'user32::CreateWindowEx(i 0, t "BUTTON", t "&Skip download", i 0x40011003, i r2, i r3, i r4, i r5, p r0, p 1901, p 0, p 0) p .s'
+    Pop $skipButton
+    SendMessage $HWNDPARENT 0x31 0 0 $1 ; WM_GETFONT
+    SendMessage $skipButton 0x30 $1 1 ; WM_SETFONT
+  FunctionEnd
+
+  ; Reads what setup mode writes: percent ($R3), text ($R4), its log file, and
+  ; "skip" ($R9) while the download can be skipped.
   Function readSetupStatus
     StrCpy $R4 ""
     ClearErrors
@@ -79,10 +102,12 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
       FileReadUTF16LE $R5 $R3
       FileReadUTF16LE $R5 $R4
       FileReadUTF16LE $R5 $setupLog
+      FileReadUTF16LE $R5 $R9
       FileClose $R5
       ${TrimNewLines} $R3 $R3
       ${TrimNewLines} $R4 $R4
       ${TrimNewLines} $setupLog $setupLog
+      ${TrimNewLines} $R9 $R9
     ${EndIf}
     ClearErrors
   FunctionEnd
@@ -114,6 +139,17 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
             SendMessage $R6 0x402 $R7 0
           ${EndIf}
         ${EndIf}
+        ${If} $R9 == "skip"
+          ShowWindow $skipButton ${SW_SHOW}
+        ${Else}
+          ShowWindow $skipButton ${SW_HIDE}
+        ${EndIf}
+        SendMessage $skipButton 0xF0 0 0 $R7 ; BM_GETCHECK
+        ${If} $R7 = 1
+          EnableWindow $skipButton 0
+          FileOpen $R7 "$setupStatus.skip" w ; the app looks for this file
+          FileClose $R7
+        ${EndIf}
       ${LoopWhile} $R0 = 258 ; WAIT_TIMEOUT: still running
       ${If} $R0 = 0 ; it ended; anything else means the wait failed
         System::Call 'kernel32::GetExitCodeProcess(p $setupProcess, *i .R1)'
@@ -121,7 +157,10 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
       System::Call 'kernel32::CloseHandle(p $setupProcess)'
     ${EndIf}
 
+    ShowWindow $skipButton ${SW_HIDE}
+
     ${If} $R1 <> 0
+    ${AndIf} $R1 <> 3 ; the user skipped the download
       ${If} $R4 == ""
         StrCpy $R4 "The final test of Interview Assistant could not run. An antivirus program may be blocking it."
       ${EndIf}

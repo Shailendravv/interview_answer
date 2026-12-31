@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { readFileSync, watch, existsSync, copyFileSync, FSWatcher } from 'fs'
+import { readFileSync, watch, existsSync, copyFileSync, renameSync, writeFileSync, FSWatcher } from 'fs'
 import { join } from 'path'
 import {
   ProjectBundle,
@@ -9,6 +9,7 @@ import {
 } from './projectsTypes'
 import { buildInterviewScript } from './interviewScript'
 import type { InterviewScript } from '../../shared/interviewScript'
+import type { ProjectsChange } from '../../shared/projectsChange'
 import {
   ProjectDetectionEntry,
   buildDetectionPatterns,
@@ -18,6 +19,9 @@ import {
 export interface ProjectKeywordEntry extends ProjectDetectionEntry {}
 
 const REFRESH_DEBOUNCE_MS = 300
+
+const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(text).filter(Boolean) : [])
 
 export class ProjectCatalogService {
   private bundle: ProjectBundle = { introduction: { name: '', title: '', summary: '', skills: [] }, projects: [] }
@@ -179,6 +183,7 @@ export class ProjectCatalogService {
       title: p.title,
       description: p.description,
       tags: p.tags,
+      keywords: p.keywords,
       role: p.body.role,
       duration: p.body.duration,
       techStack: p.body.techStack,
@@ -190,6 +195,78 @@ export class ProjectCatalogService {
       script: this.scripts.get(p.id) ?? buildInterviewScript(p)
     }))
     return { introduction: this.bundle.introduction, projects: cards }
+  }
+
+  /** Writes one edit from the projects form into projects.json, keeping everything the form does not show. */
+  save(change: ProjectsChange): void {
+    const bundle = this.readForEdit()
+    if ('introduction' in change) {
+      const { name, title, summary, skills } = change.introduction
+      bundle.introduction = { ...bundle.introduction, name: text(name), title: text(title), summary: text(summary), skills: list(skills) }
+    } else if ('project' in change) {
+      this.applyProject(bundle, change.project)
+    } else {
+      bundle.projects = bundle.projects.filter((p) => p.id !== change.deleteId)
+    }
+
+    // Renamed into place, so a crash or full disk cannot leave half a file.
+    const temp = `${this.jsonPath}.tmp`
+    writeFileSync(temp, JSON.stringify(bundle, null, 2), 'utf-8')
+    renameSync(temp, this.jsonPath)
+    // The old watcher may still point at the replaced file.
+    this.watcher?.close()
+    this.startWatching()
+    this.load()
+    for (const listener of this.listeners) listener()
+  }
+
+  /** The file as it is now: a hand edit may be newer than what is loaded. */
+  private readForEdit(): ProjectBundle {
+    if (!existsSync(this.jsonPath)) return { introduction: { name: '', title: '', summary: '', skills: [] }, projects: [] }
+    let bundle: ProjectBundle | undefined
+    try {
+      bundle = JSON.parse(readFileSync(this.jsonPath, 'utf-8')) as ProjectBundle
+    } catch { /* reported below */ }
+    // Saving over a file with a typo in it would delete all projects.
+    if (!bundle || !Array.isArray(bundle.projects) || !bundle.introduction) {
+      throw new Error('projects.json contains a mistake, so nothing was saved. Open the file and correct it first.')
+    }
+    return bundle
+  }
+
+  private applyProject(bundle: ProjectBundle, input: Extract<ProjectsChange, { project: unknown }>['project']): void {
+    const title = text(input.title)
+    if (!title) throw new Error('The project needs a name.')
+    const old = bundle.projects.find((p) => p.id === input.id)
+    if (input.id && !old) throw new Error('This project no longer exists in projects.json.')
+    const project: ProjectConcept = {
+      ...old,
+      id: old?.id ?? this.newId(title, bundle.projects),
+      type: old?.type ?? 'Project',
+      title,
+      description: text(input.description),
+      tags: list(input.tags),
+      keywords: list(input.keywords),
+      body: {
+        ...old?.body,
+        role: text(input.role),
+        duration: text(input.duration),
+        techStack: list(input.techStack),
+        architecture: list(input.architecture),
+        features: list(input.features),
+        challenges: list(input.challenges),
+        accomplishments: list(input.accomplishments)
+      }
+    }
+    if (old) bundle.projects[bundle.projects.indexOf(old)] = project
+    else bundle.projects.push(project)
+  }
+
+  private newId(title: string, projects: ProjectConcept[]): string {
+    const base = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project'
+    let id = base
+    for (let n = 2; projects.some((p) => p.id === id); n++) id = `${base}-${n}`
+    return id
   }
 
   getProjectsJsonPath(): string {

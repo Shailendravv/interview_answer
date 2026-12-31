@@ -9,6 +9,8 @@ import { ChatView } from "./components/ChatView";
 import { TopBar } from "./components/TopBar";
 import { ProjectScriptPanel } from "./components/ProjectScriptPanel";
 import { ProjectsView, ProjectListPayload } from "./components/ProjectsView";
+import type { ProjectDraft } from "./components/ProjectForm";
+import type { ProjectsChange } from "../../shared/projectsChange";
 import { initStealth } from "./stealth";
 
 const EMPTY_PAYLOAD: ProjectListPayload = {
@@ -61,6 +63,7 @@ function App(): JSX.Element {
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [projectsPayload, setProjectsPayload] =
     useState<ProjectListPayload>(EMPTY_PAYLOAD);
+  const [projectDraft, setProjectDraft] = useState<ProjectDraft | null>(null);
   const interimDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firstTokenSeenRef = useRef(false);
@@ -424,8 +427,18 @@ function App(): JSX.Element {
     window.api.send("window:toggle-always-on-top");
   };
 
-  const handleEditProjects = (): void => {
+  const handleOpenProjectsFile = (): void => {
     window.api.invoke("projects:open").catch(() => {});
+  };
+
+  const handleSaveProjects = async (change: ProjectsChange): Promise<string | null> => {
+    try {
+      const error = (await window.api.invoke("projects:save", change)) as string | null;
+      if (!error && "deleteId" in change && change.deleteId === activeProjectId) handleSelectProject(null);
+      return error;
+    } catch (err) {
+      return String(err);
+    }
   };
 
   // GPU builds report as whisper-server-cuda / whisper-server-vulkan.
@@ -480,7 +493,10 @@ function App(): JSX.Element {
               payload={projectsPayload}
               activeProjectId={activeProjectId}
               onUseProject={handleSelectProject}
-              onEditProjects={handleEditProjects}
+              onOpenFile={handleOpenProjectsFile}
+              draft={projectDraft}
+              onDraft={setProjectDraft}
+              onSave={handleSaveProjects}
             />
           ) : (
             <div className="flex-1 min-h-0 flex flex-col">

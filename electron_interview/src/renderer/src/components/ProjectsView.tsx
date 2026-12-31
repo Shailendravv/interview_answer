@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
 import type { InterviewScript } from "../../../shared/interviewScript";
+import type { ProjectsChange } from "../../../shared/projectsChange";
+import { ProjectForm, introductionDraft, projectDraft, type ProjectDraft } from "./ProjectForm";
 
 export interface ProjectCardData {
   id: string;
   title: string;
   description: string;
   tags: string[];
+  keywords: string[];
   role: string;
   duration: string;
   techStack: string[];
@@ -31,7 +34,10 @@ interface ProjectsViewProps {
   payload: ProjectListPayload;
   activeProjectId: string | null;
   onUseProject: (id: string | null) => void;
-  onEditProjects: () => void;
+  onOpenFile: () => void;
+  draft: ProjectDraft | null;
+  onDraft: (draft: ProjectDraft | null) => void;
+  onSave: (change: ProjectsChange) => Promise<string | null>;
 }
 
 function Chip({ children }: { children: ReactNode }): JSX.Element {
@@ -62,9 +68,19 @@ export function ProjectsView({
   payload,
   activeProjectId,
   onUseProject,
-  onEditProjects,
+  onOpenFile,
+  draft,
+  onDraft,
+  onSave,
 }: ProjectsViewProps): JSX.Element {
   const { introduction, projects } = payload;
+
+  if (draft) {
+    return <ProjectForm draft={draft} onChange={onDraft} onSave={onSave} onClose={() => onDraft(null)} />;
+  }
+
+  const buttonClass =
+    "px-3 py-1 text-xs bg-white/10 hover:bg-white/20 backdrop-blur-md rounded-lg transition-colors border border-white/15";
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-1">
@@ -86,11 +102,14 @@ export function ProjectsView({
                 Clear project
               </button>
             )}
-            <button
-              onClick={onEditProjects}
-              className="px-3 py-1 text-xs bg-white/10 hover:bg-white/20 backdrop-blur-md rounded-lg transition-colors border border-white/15"
-            >
-              Edit Projects
+            <button onClick={() => onDraft(introductionDraft(introduction))} className={buttonClass}>
+              Edit about me
+            </button>
+            <button onClick={() => onDraft(projectDraft())} className={buttonClass}>
+              Add project
+            </button>
+            <button onClick={onOpenFile} className={buttonClass}>
+              Open file
             </button>
           </div>
         </div>
@@ -123,16 +142,21 @@ export function ProjectsView({
                 <h3 className="text-sm font-bold text-gray-100">{p.title}</h3>
                 <p className="text-xs text-gray-400">{p.description}</p>
               </div>
-              <button
-                onClick={() => onUseProject(isActive ? null : p.id)}
-                className={`px-3 py-1 text-xs rounded-lg backdrop-blur-md transition-colors border ${
-                  isActive
-                    ? "bg-emerald-600/40 text-emerald-200 border-emerald-500/50"
-                    : "bg-emerald-600/20 hover:bg-emerald-500/40 text-gray-100 border-white/15"
-                }`}
-              >
-                {isActive ? "✓ Active — click to deselect" : "Use in assistant"}
-              </button>
+              <div className="flex items-center gap-2">
+                <button onClick={() => onDraft(projectDraft(p))} className={buttonClass}>
+                  Edit
+                </button>
+                <button
+                  onClick={() => onUseProject(isActive ? null : p.id)}
+                  className={`px-3 py-1 text-xs rounded-lg backdrop-blur-md transition-colors border ${
+                    isActive
+                      ? "bg-emerald-600/40 text-emerald-200 border-emerald-500/50"
+                      : "bg-emerald-600/20 hover:bg-emerald-500/40 text-gray-100 border-white/15"
+                  }`}
+                >
+                  {isActive ? "✓ Active — click to deselect" : "Use in assistant"}
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1 mt-2">
@@ -164,7 +188,7 @@ export function ProjectsView({
 
       {projects.length === 0 && (
         <p className="text-xs text-gray-500 text-center py-8">
-          No projects yet. Edit projects.json to add them.
+          No projects yet. Click Add project to describe your first one.
         </p>
       )}
     </div>

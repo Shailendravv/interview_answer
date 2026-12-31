@@ -9,8 +9,9 @@ An Electron-based desktop application that provides real-time AI-powered answers
 ## Install (Windows)
 
 1. Run `Interview Assistant Setup <version>.exe`.
-2. Click **Install** and stay connected to the internet. The wizard installs the app, downloads the answer model (`granite4.2:3b`, 2.2 GB), and tests speech recognition and one answer.
+2. Click **Install** and stay connected to the internet. The wizard installs the app, downloads the answer model (`granite4.2:3b`, 2.2 GB), and tests speech recognition and one answer. **Skip download** leaves the model to the first start of the app.
 3. Click **Finish** to start the app.
+4. In the app, click the grid icon at the top and use **Edit about me** and **Add project** to describe your work. Answers about your projects are built from this. **Open file** shows the same data as text (`projects.json`).
 
 Nothing else has to be installed: the speech engine, its model, Ollama and their runtime files are inside. CUDA is not needed.
 

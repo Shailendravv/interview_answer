@@ -46,6 +46,7 @@ export const IPC = {
   // Projects catalog
   PROJECTS_LIST: 'projects:list',
   PROJECTS_OPEN: 'projects:open',
+  PROJECTS_SAVE: 'projects:save',
   PROJECTS_UPDATED: 'projects:updated',
 
   // Status

@@ -23,6 +23,7 @@ import { HistoryService } from "./history/HistoryService";
 import { TrayService } from "./tray/TrayService";
 import { ProjectCatalogService } from "./docs/ProjectCatalogService";
 import { IPC } from "../shared/ipcChannels";
+import type { ProjectsChange } from "../shared/projectsChange";
 import { latencyTracer } from "./telemetry/LatencyTracer";
 import { generationOptionsFromEnv } from "./llm/generationOptions";
 import { describeError } from "./llm/errors";
@@ -336,6 +337,16 @@ ipcMain.handle("app:config", () => ({
 ipcMain.handle(IPC.PROJECTS_LIST, () => {
   return projectCatalog.getBundleForRenderer();
 });
+// Null when saved, otherwise the message for the form.
+ipcMain.handle(IPC.PROJECTS_SAVE, (_event, change: ProjectsChange) => {
+  try {
+    projectCatalog.save(change);
+    return null;
+  } catch (err) {
+    console.error("[projects] not saved:", err);
+    return err instanceof Error ? err.message : String(err);
+  }
+});
 ipcMain.handle(IPC.PROJECTS_OPEN, async () => {
   const path = projectCatalog.getProjectsJsonPath();
   // A new Windows PC has no program for .json files.
@@ -548,7 +559,18 @@ function logPcDetails(): void {
   }
 }
 
-/** Percent, text and log file, one per line, in the encoding NSIS reads. */
+/** Resolves once the installer has created the file, which its Skip button does. */
+function installerAsksToSkip(file: string): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setInterval(() => {
+      if (!existsSync(file)) return;
+      clearInterval(timer);
+      resolve();
+    }, 300);
+  });
+}
+
+/** Percent, text, log file and "skip" (when the download can be skipped), one per line, in the encoding NSIS reads. */
 function writeSetupStatus(file: string, lines: string): void {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -567,9 +589,10 @@ async function setUp(): Promise<void> {
   const code = await runSetup({
     stt: createSttService(sttConfig),
     createOllama: (onSetup) => new OllamaService(undefined, onSetup),
-    report: (text, percent) => {
+    skipDownload: statusFile ? installerAsksToSkip(`${statusFile}.skip`) : undefined,
+    report: (text, percent, canSkip) => {
       console.log("[setup]", text);
-      if (statusFile) writeSetupStatus(statusFile, `${percent ?? ""}\r\n${text}\r\n${log.transports.file.getFile().path}\r\n`);
+      if (statusFile) writeSetupStatus(statusFile, `${percent ?? ""}\r\n${text}\r\n${log.transports.file.getFile().path}\r\n${canSkip ? "skip" : ""}\r\n`);
     },
   });
   console.log("[setup] finished with code", code);

@@ -37,6 +37,7 @@ export interface ProjectCardData {
   title: string
   description: string
   tags: string[]
+  keywords: string[]
   role: string
   duration: string
   techStack: string[]

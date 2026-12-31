@@ -5,6 +5,7 @@ import { OLLAMA_MODEL, OllamaService, SetupStatus } from './llm/OllamaService'
 export const SETUP_OK = 0
 export const SETUP_FAILED = 1
 export const SETUP_SLOW = 2
+export const SETUP_SKIPPED = 3
 
 // The next start of the app goes on with the download.
 const DOWNLOAD_STALL_MS = 180000
@@ -15,12 +16,14 @@ type SetupOllama = Pick<OllamaService, 'start' | 'stop' | 'chat' | 'gpuShare'>
 export interface SetupDeps {
   stt: STTEngine
   createOllama: (onSetup: (status: SetupStatus) => void) => SetupOllama
-  /** One line for the installer window. */
-  report: (text: string, percent?: number) => void
+  /** One line for the installer window; `canSkip` while skipDownload has an effect. */
+  report: (text: string, percent?: number, canSkip?: boolean) => void
+  /** Resolves when the user does not want to wait for the download. */
+  skipDownload?: Promise<void>
 }
 
 /** Downloads what is missing, then tests speech and answers with the parts the app itself uses. */
-export async function runSetup({ stt, createOllama, report }: SetupDeps): Promise<number> {
+export async function runSetup({ stt, createOllama, report, skipDownload }: SetupDeps): Promise<number> {
   let ollama: SetupOllama | undefined
   try {
     report('Testing speech recognition...')
@@ -36,7 +39,7 @@ export async function runSetup({ stt, createOllama, report }: SetupDeps): Promis
     ollama = createOllama((status) => {
       if (!status) return clearTimeout(timer)
       diskFull = status.text.includes('disk is full')
-      report(status.percent === undefined ? status.text : `${status.text}: ${status.percent}%`, status.percent)
+      report(status.percent === undefined ? status.text : `${status.text}: ${status.percent}%`, status.percent, true)
       // Failed attempts report too, but without a percentage.
       if (timer && status.percent === undefined) return
       clearTimeout(timer)
@@ -45,8 +48,12 @@ export async function runSetup({ stt, createOllama, report }: SetupDeps): Promis
         DOWNLOAD_STALL_MS
       )
     })
+    const skipped = skipDownload?.then(() => 'skipped') ?? stalled
     try {
-      await Promise.race([ollama.start(), stalled])
+      if ((await Promise.race([ollama.start(), stalled, skipped])) === 'skipped') {
+        report('Download skipped. Interview Assistant downloads the answer model when you start it.')
+        return SETUP_SKIPPED
+      }
     } finally {
       clearTimeout(timer)
     }

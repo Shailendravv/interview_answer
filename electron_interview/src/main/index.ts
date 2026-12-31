@@ -1,4 +1,4 @@
-import { loadEnvFiles } from "./envFiles";
+import { loadEnvFiles, saveEnvValue } from "./envFiles";
 import log from "electron-log/main";
 import { resolve, join } from "path";
 import { existsSync, statfsSync, writeFileSync } from "fs";
@@ -583,18 +583,39 @@ function writeSetupStatus(file: string, lines: string): void {
   }
 }
 
+/** Keeps the key typed into the installer; false when it could not be saved. */
+function saveInstallerGroqKey(): boolean {
+  const key = process.env.INSTALLER_GROQ_KEY;
+  delete process.env.INSTALLER_GROQ_KEY; // not for the programs started below
+  if (!key) return true;
+  try {
+    saveEnvValue(join(app.getPath("userData"), ".env"), "GROQ_API_KEY", key);
+    console.log("[setup] Groq key saved");
+    return true;
+  } catch (err) {
+    console.error("[setup] Groq key not saved:", err);
+    return false;
+  }
+}
+
 async function setUp(): Promise<void> {
   logPcDetails();
+  const keySaved = saveInstallerGroqKey();
   const statusFile = app.commandLine.getSwitchValue("setup-status");
-  const code = await runSetup({
+  const report = (text: string, percent?: number, canSkip?: boolean): void => {
+    console.log("[setup]", text);
+    if (statusFile) writeSetupStatus(statusFile, `${percent ?? ""}\r\n${text}\r\n${log.transports.file.getFile().path}\r\n${canSkip ? "skip" : ""}\r\n`);
+  };
+  let code = await runSetup({
     stt: createSttService(sttConfig),
     createOllama: (onSetup) => new OllamaService(undefined, onSetup),
     skipDownload: statusFile ? installerAsksToSkip(`${statusFile}.skip`) : undefined,
-    report: (text, percent, canSkip) => {
-      console.log("[setup]", text);
-      if (statusFile) writeSetupStatus(statusFile, `${percent ?? ""}\r\n${text}\r\n${log.transports.file.getFile().path}\r\n${canSkip ? "skip" : ""}\r\n`);
-    },
+    report,
   });
+  if (!keySaved && code !== SETUP_FAILED) {
+    report("The Groq key could not be saved. Interview Assistant works without it. To try again, run this setup again.");
+    code = SETUP_FAILED;
+  }
   console.log("[setup] finished with code", code);
   app.exit(code);
 }

@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync } from 'fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { loadEnvFiles } from '../src/main/envFiles'
+import { loadEnvFiles, saveEnvValue } from '../src/main/envFiles'
 
 const KEYS = ['ENVTEST_KEY', 'ENVTEST_TUNING', 'ENVTEST_ONLY_BUNDLED']
 
@@ -29,5 +29,22 @@ describe('loadEnvFiles (user .env layered over bundled defaults)', () => {
 
   it('returns nothing when no file exists', () => {
     expect(loadEnvFiles([join(tmpdir(), 'definitely-missing-envfile.env')])).toEqual([])
+  })
+})
+
+describe('saveEnvValue (the Groq key from the installer)', () => {
+  it('creates the file, then replaces only its own key', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'envsave-')), '.env')
+    saveEnvValue(file, 'GROQ_API_KEY', 'gsk_first')
+    expect(readFileSync(file, 'utf-8')).toBe('GROQ_API_KEY=gsk_first\n')
+
+    writeFileSync(file, '# mine\r\nGROQ_API_KEY="gsk_old"\r\n# GROQ_API_KEY=example\r\nGROQ_MODEL=some/model')
+    saveEnvValue(file, 'GROQ_API_KEY', 'gsk_new')
+    expect(readFileSync(file, 'utf-8')).toBe('# mine\n# GROQ_API_KEY=example\nGROQ_MODEL=some/model\nGROQ_API_KEY=gsk_new\n')
+  })
+
+  it('refuses a value that would break the file', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'envsave-')), '.env')
+    expect(() => saveEnvValue(file, 'GROQ_API_KEY', 'gsk_a\nOTHER=1')).toThrow()
   })
 })

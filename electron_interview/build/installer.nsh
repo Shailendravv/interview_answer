@@ -1,9 +1,10 @@
 ; Extends electron-builder's installer (hooks: app-builder-lib/templates/nsis).
-; Wizard: welcome -> install, download the model, test -> finish.
+; Wizard: welcome -> Groq key -> install, download the model, test -> finish.
 !include FileFunc.nsh
 !include LogicLib.nsh
 !include TextFunc.nsh
 !include WinVer.nsh
+!include WordFunc.nsh
 !include getProcessInfo.nsh
 Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
 
@@ -29,8 +30,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
 !define MODEL_MANIFEST "$PROFILE\.ollama\models\manifests\registry.ollama.ai\library\granite4.2\3b"
 
 !macro customWelcomePage
-  !define MUI_WELCOMEPAGE_TEXT "This installs Interview Assistant and everything it needs, for your Windows user only.$\r$\n$\r$\nThe answer model (2.2 GB) is downloaded during the installation, so please stay connected to the internet. This can take from a few minutes to an hour, depending on your connection. If you skip it, the app downloads the model when you start it.$\r$\n$\r$\nAt the end, speech recognition and answers are tested on this PC.$\r$\n$\r$\nClick Install to start."
-  !define MUI_PAGE_CUSTOMFUNCTION_SHOW welcomeShow
+  !define MUI_WELCOMEPAGE_TEXT "This installs Interview Assistant and everything it needs, for your Windows user only.$\r$\n$\r$\nThe answer model (2.2 GB) is downloaded during the installation, so please stay connected to the internet. This can take from a few minutes to an hour, depending on your connection. If you skip it, the app downloads the model when you start it.$\r$\n$\r$\nAt the end, speech recognition and answers are tested on this PC."
   !insertmacro MUI_PAGE_WELCOME
 !macroend
 
@@ -59,21 +59,57 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
   ${EndIf}
 !macroend
 
-; Applies to the page after this macro, the installation itself.
 !macro customPageAfterChangeDir
+  Page custom groqPage groqPageLeave
+  ; Applies to the page after this macro, the installation itself.
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW installShow
 !macroend
 
 !macro customHeader
+  Var groqField
+  Var groqKey
   Var skipButton
   Var setupStatus
   Var setupProcess
   Var setupLog
 
-  Function welcomeShow
-    ; The page after this one is skipped, so this button starts the installation.
-    GetDlgItem $0 $HWNDPARENT 1
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:&Install"
+  Function groqPage
+    !insertmacro MUI_HEADER_TEXT "Groq API key (optional)" "For faster cloud answers. You can leave this empty."
+    nsDialogs::Create 1018
+    Pop $0
+    ${NSD_CreateLabel} 0 0 100% 44u "Interview Assistant answers on this PC and needs no key. With a Groq key you can also switch to Groq in the app. Questions are then sent to Groq, together with what you wrote about yourself and your projects."
+    Pop $0
+    ${NSD_CreateLabel} 0 50u 100% 10u "Groq API &key:"
+    Pop $0
+    ${NSD_CreatePassword} 0 62u 100% 13u "$groqKey"
+    Pop $groqField
+    ${NSD_CreateLink} 0 82u 100% 10u "Get a free key at console.groq.com/keys"
+    Pop $0
+    ${NSD_OnClick} $0 groqLink
+    ${NSD_CreateLabel} 0 100u 100% 20u "If you leave this empty, a key you entered in an earlier installation is kept. To add or change the key later, run this setup again."
+    Pop $0
+    nsDialogs::Show
+  FunctionEnd
+
+  Function groqLink
+    Pop $0
+    ExecShell "open" "https://console.groq.com/keys"
+  FunctionEnd
+
+  Function groqPageLeave
+    ${NSD_GetText} $groqField $groqKey
+    ${TrimNewLines} $groqKey $groqKey
+    ${WordReplace} $groqKey " " "" "+" $groqKey
+    ${If} $groqKey == ""
+      Return
+    ${EndIf}
+    inetc::get /SILENT /CONNECTTIMEOUT 10 /RECEIVETIMEOUT 10 /HEADER "Authorization: Bearer $groqKey" "https://api.groq.com/openai/v1/models" "$PLUGINSDIR\groq.json" /END
+    Pop $0
+    ; Only a refused key stops here, not a missing connection.
+    ${If} $0 == "Unauthorized (401)"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Groq does not accept this key. Copy the whole key again, or leave the field empty to continue without Groq."
+      Abort
+    ${EndIf}
   FunctionEnd
 
   ; Adds the hidden "Skip download" button. Here, because only this thread handles
@@ -121,7 +157,10 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
     GetDlgItem $R6 $R6 1004
     SendMessage $R6 0x402 0 0 ; PBM_SETPOS: restart the bar for the download
 
+    ; Not on the command line, which other programs can read. The app saves the key.
+    System::Call 'kernel32::SetEnvironmentVariable(t "INSTALLER_GROQ_KEY", t "$groqKey")'
     ${StdUtils.ExecShellWaitEx} $R0 $setupProcess "$appExe" "open" '--setup "--setup-status=$setupStatus"'
+    System::Call 'kernel32::SetEnvironmentVariable(t "INSTALLER_GROQ_KEY", p 0)'
     StrCpy $R1 1
     ${If} $R0 == "ok"
       StrCpy $setupProcess $setupProcess "" 6 ; "hProc:0000ABCD"

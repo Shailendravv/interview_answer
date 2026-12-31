@@ -9,9 +9,10 @@ An Electron-based desktop application that provides real-time AI-powered answers
 ## Install (Windows)
 
 1. Run `Interview Assistant Setup <version>.exe`.
-2. Click **Install** and stay connected to the internet. The wizard installs the app, downloads the answer model (`granite4.2:3b`, 2.2 GB), and tests speech recognition and one answer. **Skip download** leaves the model to the first start of the app.
-3. Click **Finish** to start the app.
-4. In the app, click the grid icon at the top and use **Edit about me** and **Add project** to describe your work. Answers about your projects are built from this. **Open file** shows the same data as text (`projects.json`).
+2. Click **Next**. If you want to use Groq in the app, paste your [Groq API key](https://console.groq.com/keys); otherwise leave the field empty. The wizard checks the key with Groq.
+3. Click **Install** and stay connected to the internet. The wizard installs the app, downloads the answer model (`granite4.2:3b`, 2.2 GB), and tests speech recognition and one answer. **Skip download** leaves the model to the first start of the app.
+4. Click **Finish** to start the app.
+5. In the app, click the grid icon at the top and use **Edit about me** and **Add project** to describe your work. Answers about your projects are built from this. **Open file** shows the same data as text (`projects.json`).
 
 Nothing else has to be installed: the speech engine, its model, Ollama and their runtime files are inside. CUDA is not needed.
 
@@ -23,6 +24,7 @@ Nothing else has to be installed: the speech engine, its model, Ollama and their
 | Windows blocks the file and offers no way to continue | Smart App Control is on. Only a signed setup file gets past it (see *Signing* below). |
 | The model could not be downloaded | Check the internet connection and start the app: it continues the download. |
 | The graphics card cannot be used | Install its driver from Windows Update or from NVIDIA, AMD or Intel, then restart the app. |
+| The app shows "groq (no key)", or Groq stops accepting the key | Run the setup again and enter a key. It is kept in `%APPDATA%\interview-assistant\.env`. |
 | Anything else | Look at `%APPDATA%\interview-assistant\logs\install.log`; the app itself writes `main.log` next to it. |
 
 - Silent install: add `/S`. The exit code is 0 (all tests passed), 1 (something is missing) or 2 (works, but slowly).

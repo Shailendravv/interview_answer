@@ -31,6 +31,20 @@ Nothing else has to be installed: the speech engine, its model, Ollama and their
 - To repeat the download and the tests, run `"Interview Assistant.exe" --setup`.
 - Uninstalling keeps the answer model in `%USERPROFILE%\.ollama\models`, because an installed Ollama shares that folder.
 
+### Trial and keys
+
+The installed Windows app works for 7 days from its first start. After that it shows only a **PC code** and asks for a key. A key works on one PC only. Installing again does not start a new trial, and a key that was entered stays valid.
+
+To make a key, run this on the owner's PC with the code the user sent:
+
+```bash
+npm run key -- 7KQ2-M4XD-9TRB-WE5H "Customer name"
+```
+
+It prints the key and adds it to `issued-keys.csv` in `%USERPROFILE%\.interview-assistant-license`. That folder also holds `private-key.pem`. **Back it up and never share it:** without it no more keys can be made, and anyone who has it can make keys. A user who reinstalls Windows or replaces the mainboard gets a new PC code and needs a new key.
+
+`npm run dev` and the installer's tests need no key. A macOS build has no trial.
+
 ### Signing
 
 Set `WIN_CSC_LINK` (path to the certificate file) and `WIN_CSC_KEY_PASSWORD` before `npm run dist`. The build then signs the setup file and every program file its maker did not sign (`signExts` in `electron-builder.yml`).

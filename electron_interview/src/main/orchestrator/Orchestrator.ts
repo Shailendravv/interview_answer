@@ -115,7 +115,7 @@ export class Orchestrator {
     return this.activeProjectId
   }
 
-  setWindow(win: BrowserWindow): void {
+  setWindow(win: BrowserWindow | null): void {
     this.window = win
     this.tokenBatcher.setWindow(win)
   }
@@ -533,12 +533,12 @@ export class Orchestrator {
     }
 
     this.flushTokenBuffer(genId)
-    this.window.webContents.send(IPC.ANSWER_DONE, { question: transcript })
+    this.window?.webContents.send(IPC.ANSWER_DONE, { question: transcript })
 
     const report = latencyTracer.report(genId)
     if (report) {
       console.log(latencyTracer.formatReport(report))
-      this.window.webContents.send(IPC.LATENCY_REPORT, {
+      this.window?.webContents.send(IPC.LATENCY_REPORT, {
         genId: report.genId,
         deltas: report.deltas
       })

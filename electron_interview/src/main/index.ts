@@ -31,6 +31,7 @@ import { sttDebugEnabled } from "./sttDebug";
 import { createSttService } from "./stt/SttService";
 import { OllamaService } from "./llm/OllamaService";
 import { runSetup, SETUP_FAILED } from "./setup";
+import { LicenseService, windowsStores } from "./license/LicenseService";
 
 // The installer runs the app once like this to download and test everything.
 const setupMode = app.commandLine.hasSwitch("setup");
@@ -291,6 +292,14 @@ let llmOrchestrator: LlmOrchestrator | null = null;
 const historyService = new HistoryService();
 let trayService: TrayService | null = null;
 const projectCatalog = new ProjectCatalogService();
+// Null: no trial and no key needed.
+// shortcut: Windows only, add another way to identify the PC before shipping a macOS build.
+const license =
+  app.isPackaged && process.platform === "win32" && !setupMode
+    ? new LicenseService(windowsStores(app.getName(), app.getPath("userData")))
+    : null;
+// Started here, so it runs while Electron gets ready.
+const licenseLoaded = license?.load();
 
 const DEFAULT_WIDTH = 900;
 const DEFAULT_HEIGHT = 670;
@@ -311,7 +320,9 @@ ipcMain.on("text:process", (_event, text: string) => {
   // Typed input pre-empts a streaming answer; a spoken one queues behind it.
   orchestrator?.processTranscript(text, "user");
 });
-ipcMain.on("session:start", () => {
+ipcMain.on("session:start", async () => {
+  await license?.refresh();
+  if (license?.locked) return restart();
   historyService.startSession();
   console.log("[index] Session started");
 });
@@ -332,6 +343,17 @@ ipcMain.handle("app:config", () => ({
   groqModel: process.env.GROQ_MODEL || "qwen/qwen3.8-27b",
   groqAvailable: Boolean(process.env.GROQ_API_KEY),
 }));
+
+// Trial and key (invoke)
+ipcMain.handle(IPC.LICENSE_STATUS, () => license?.status() ?? null);
+// Null when accepted, otherwise the message for the user.
+ipcMain.handle(IPC.LICENSE_ACTIVATE, async (_event, key: unknown) => {
+  if (!license) return null;
+  const wasLocked = license.locked;
+  const message = await license.activate(String(key));
+  if (!message && wasLocked) restart(); // a locked app started none of its services
+  return message;
+});
 
 // Project catalog (invoke)
 ipcMain.handle(IPC.PROJECTS_LIST, () => {
@@ -425,6 +447,15 @@ ipcMain.on(IPC.WINDOW_TOGGLE_ALWAYS_ON_TOP, () => {
   trayService?.refreshMenu();
 });
 
+function restart(): void {
+  // The portable version runs from a temporary folder that is deleted on exit.
+  app.relaunch({
+    execPath: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+    args: process.argv.slice(1),
+  });
+  app.quit();
+}
+
 async function createWindow(): Promise<void> {
   const win = new BrowserWindow({
     width: 900,
@@ -484,6 +515,11 @@ async function createWindow(): Promise<void> {
     win.loadFile(join(__dirname, "../renderer/index.html"));
   }
 
+  if (license?.locked) {
+    trayService = new TrayService(win);
+    return;
+  }
+
   // Start Ollama in the background: it can take minutes when a model has to be
   // pulled, and Start, the tray and the shortcut must work meanwhile.
   const llm = new LlmOrchestrator(llmKeys);
@@ -499,12 +535,18 @@ async function createWindow(): Promise<void> {
     ...generationOptionsFromEnv(),
   });
   orchestrator.setWindow(win);
+  // An answer can still be streaming when the window closes, and sending to a
+  // closed window throws: an error dialog that keeps the app from quitting.
+  win.once("closed", () => {
+    orchestrator?.setWindow(null);
+    audioService?.setWindow(null);
+  });
 
   await orchestrator.startInterview("Interview Session");
 
   // Forward projects.json hot-reload to the renderer
   projectCatalog.onUpdate(() => {
-    win.webContents.send(IPC.PROJECTS_UPDATED);
+    if (!win.isDestroyed()) win.webContents.send(IPC.PROJECTS_UPDATED);
   });
 
   // Initialize audio service
@@ -532,7 +574,9 @@ async function createWindow(): Promise<void> {
   // Preload STT engine in the background so capture sessions start instantly.
   // After page load, or an early engine status would reach no listener.
   win.webContents.once("did-finish-load", () => {
-    llm.onSetupStatus((status) => win.webContents.send(IPC.SETUP_STATUS, status));
+    llm.onSetupStatus((status) => {
+      if (!win.isDestroyed()) win.webContents.send(IPC.SETUP_STATUS, status);
+    });
     audioService?.initStt().catch((err) => {
       console.warn("[stt] Failed to initialize STT engine:", err);
     });
@@ -651,6 +695,7 @@ app.whenReady().then(async () => {
     optimizer.watchWindowShortcuts(window);
   });
 
+  await licenseLoaded;
   await createWindow();
 
   // Register global shortcut: Ctrl+Alt+I to toggle visibility

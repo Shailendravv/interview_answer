@@ -18,6 +18,7 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "test": "vitest run",
     "test:watch": "vitest",
+    "key": "node --experimental-strip-types --no-warnings scripts/make-key.mjs",
     "eval": "node bench/run.mjs",
     "eval:routing": "node bench/run.mjs routing",
     "eval:answers": "node bench/run.mjs answers",

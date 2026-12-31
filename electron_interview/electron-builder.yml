@@ -12,6 +12,14 @@ files:
   - "!**/node_modules/node-addon-api/**"
 electronLanguages: [en-US]
 asar: true
+# Makes the trial harder to bypass: the app runs only from its packed, unchanged
+# file, and does not start as plain Node or with a debugger.
+electronFuses:
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
 asarUnpack:
   - "**/node_modules/better-sqlite3/**"
 # better-sqlite3 ships a binary that runs on any Electron version.

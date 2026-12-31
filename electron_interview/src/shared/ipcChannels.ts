@@ -32,6 +32,10 @@ export const IPC = {
   // App config (renderer invoke → main)
   GET_APP_CONFIG: 'app:config',
 
+  // Trial and key (renderer invoke → main)
+  LICENSE_STATUS: 'license:status',
+  LICENSE_ACTIVATE: 'license:activate',
+
   // Window controls (renderer → main)
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_MAXIMIZE: 'window:maximize',

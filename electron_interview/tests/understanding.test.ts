@@ -98,6 +98,22 @@ function setup() {
 }
 
 describe('Orchestrator understanding', () => {
+  it('sends nothing more once the window closed during an answer', async () => {
+    const { orchestrator, requests, finish } = setup()
+    let closed = false
+    const send = vi.fn(() => { if (closed) throw new TypeError('Object has been destroyed') })
+    orchestrator.setWindow({ webContents: { send } } as never)
+    await orchestrator.startInterview()
+    const done = orchestrator.processTranscript('What is a closure?', 'user')
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    closed = true
+    send.mockClear()
+    orchestrator.setWindow(null)
+    await finish()
+    await expect(done).resolves.toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('does not answer spoken chit-chat', async () => {
     const { orchestrator, requests } = setup()
     await orchestrator.startInterview()

@@ -124,7 +124,7 @@ export class AudioService {
     this.onSpeechStart = cb
   }
 
-  setWindow(win: BrowserWindow): void {
+  setWindow(win: BrowserWindow | null): void {
     this.window = win
   }
 

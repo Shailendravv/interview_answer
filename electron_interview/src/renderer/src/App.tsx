@@ -10,6 +10,8 @@ import { TopBar } from "./components/TopBar";
 import { ProjectScriptPanel } from "./components/ProjectScriptPanel";
 import { ProjectsView, ProjectListPayload } from "./components/ProjectsView";
 import type { ProjectDraft } from "./components/ProjectForm";
+import { LicenseScreen } from "./components/LicenseScreen";
+import type { LicenseStatus } from "../../shared/licenseStatus";
 import type { ProjectsChange } from "../../shared/projectsChange";
 import { initStealth } from "./stealth";
 
@@ -60,6 +62,8 @@ function App(): JSX.Element {
   const [isStarting, setIsStarting] = useState(false);
   const [view, setView] = useState<"chat" | "projects">("chat");
   const [notesOpen, setNotesOpen] = useState(false);
+  const [license, setLicense] = useState<LicenseStatus | null>(null);
+  const [licenseOpen, setLicenseOpen] = useState(false);
   const [isAlwaysOnTop, setIsAlwaysOnTop] = useState(false);
   const [projectsPayload, setProjectsPayload] =
     useState<ProjectListPayload>(EMPTY_PAYLOAD);
@@ -86,6 +90,13 @@ function App(): JSX.Element {
   // Screen-share stealth: strip DOM tooltips app-wide (incl. future nodes)
   useEffect(() => initStealth(), []);
 
+  const loadLicense = (): void => {
+    window.api
+      .invoke("license:status")
+      .then((status) => setLicense(status as LicenseStatus | null))
+      .catch(() => {});
+  };
+
   // Load persisted history + project catalog + window state on mount
   useEffect(() => {
     window.api
@@ -111,6 +122,7 @@ function App(): JSX.Element {
         }
       })
       .catch(() => {});
+    loadLicense();
     window.api
       .invoke("window:get-state")
       .then((state) => {
@@ -471,6 +483,8 @@ function App(): JSX.Element {
       : []),
   ];
 
+  const licenseLocked = license?.state === "expired" || license?.state === "unknown";
+
   const activeProject = projectsPayload.projects.find(
     (p) => p.id === activeProjectId,
   );
@@ -488,7 +502,16 @@ function App(): JSX.Element {
             onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
           />
 
-          {view === "projects" ? (
+          {license && (licenseLocked || licenseOpen) ? (
+            <LicenseScreen
+              license={license}
+              onClose={licenseLocked ? undefined : () => setLicenseOpen(false)}
+              onActivated={() => {
+                loadLicense();
+                setLicenseOpen(false);
+              }}
+            />
+          ) : view === "projects" ? (
             <ProjectsView
               payload={projectsPayload}
               activeProjectId={activeProjectId}
@@ -755,6 +778,14 @@ function App(): JSX.Element {
                   >
                     {groqAvailable ? "groq/qwen" : "groq (no key)"}
                   </button>
+                  {license?.state === "trial" && (
+                    <button
+                      onClick={() => setLicenseOpen(true)}
+                      className="px-2 py-0.5 rounded text-xs border transition-colors bg-white/10 text-gray-300 border-white/20 hover:bg-white/20"
+                    >
+                      Trial: {license.daysLeft} {license.daysLeft === 1 ? "day" : "days"} left · Enter key
+                    </button>
+                  )}
                   {sttError && (
                     <span className="text-red-400 font-medium">{sttError}</span>
                   )}

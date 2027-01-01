@@ -44,14 +44,14 @@ export async function runSetup({ stt, createOllama, report, skipDownload }: Setu
       if (timer && status.percent === undefined) return
       clearTimeout(timer)
       timer = setTimeout(
-        () => gaveUp(new Error(`The answer model could not be downloaded. ${diskFull ? 'Free about 3 GB on the disk' : 'Check the internet connection'}, then start Interview Assistant: it continues the download.`)),
+        () => gaveUp(new Error(`The answer model could not be downloaded. ${diskFull ? 'Free about 3 GB on the disk' : 'Check the internet connection'}, then start Uttarvani: it continues the download.`)),
         DOWNLOAD_STALL_MS
       )
     })
     const skipped = skipDownload?.then(() => 'skipped') ?? stalled
     try {
       if ((await Promise.race([ollama.start(), stalled, skipped])) === 'skipped') {
-        report('Download skipped. Interview Assistant downloads the answer model when you start it.')
+        report('Download skipped. Uttarvani downloads the answer model when you start it.')
         return SETUP_SKIPPED
       }
     } finally {
@@ -66,12 +66,12 @@ export async function runSetup({ stt, createOllama, report, skipDownload }: Setu
 
     if (gpuShare < 0.5 || !/vulkan|cuda/.test(speech)) {
       report(
-        'Interview Assistant works, but it cannot use the graphics card fully, so answers will be slow. ' +
+        'Uttarvani works, but it cannot use the graphics card fully, so answers will be slow. ' +
           'Install the current graphics driver (Windows Update, or the website of NVIDIA, AMD or Intel) and start the app again.'
       )
       return SETUP_SLOW
     }
-    report('Interview Assistant is ready.')
+    report('Uttarvani is ready.')
     return SETUP_OK
   } catch (err) {
     console.error('[setup] failed:', err)

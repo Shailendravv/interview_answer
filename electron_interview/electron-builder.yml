@@ -1,5 +1,6 @@
+# Keep this appId and the "name" in package.json: updates, user data and licences depend on them.
 appId: com.interview-answer
-productName: Interview Assistant
+productName: Uttarvani
 directories:
   output: dist
   buildResources: build

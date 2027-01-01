@@ -17,7 +17,7 @@ const root = resolve(rootArg)
 const here = join(dirname(fileURLToPath(import.meta.url)), '..', 'results')
 const WebSocket = createRequire(join(root, 'package.json'))('ws')
 const appDir = join(root, 'dist', 'win-unpacked')
-const exe = join(appDir, 'Interview Assistant.exe')
+const exe = join(appDir, 'Uttarvani.exe')
 const exeName = basename(exe, '.exe')
 const profile = join(here, 'app-profile')
 const PORT = 9333
@@ -110,7 +110,7 @@ if (mode === 'init') {
 }
 if (mode === 'verify') {
   const { createServer } = await import('http')
-  const procs = () => ps(`(Get-Process -Name 'Interview Assistant','whisper-server','ollama','llama-server' -ErrorAction SilentlyContinue | Group-Object ProcessName | % { $_.Name + ' x' + $_.Count }) -join ', '`) || 'none'
+  const procs = () => ps(`(Get-Process -Name 'Uttarvani','whisper-server','ollama','llama-server' -ErrorAction SilentlyContinue | Group-Object ProcessName | % { $_.Name + ' x' + $_.Count }) -join ', '`) || 'none'
   let posts = 0
   const fake = createServer((q, r) => { if (q.method === 'POST') posts++; r.setHeader('content-type', 'application/json'); r.end('{"status":"ok"}') })
   await new Promise((r) => fake.listen(8080, '127.0.0.1', r))
@@ -122,7 +122,7 @@ if (mode === 'verify') {
   console.log('running:', procs())
   await a.evalJs(`window.api.send('window:minimize')`); await sleep(500)
   const hidden = await a.evalJs('document.visibilityState')
-  const second = spawn(join(appDir, 'Interview Assistant.exe'), [`--user-data-dir=${profile}`], { cwd: appDir, stdio: 'ignore' })
+  const second = spawn(join(appDir, 'Uttarvani.exe'), [`--user-data-dir=${profile}`], { cwd: appDir, stdio: 'ignore' })
   const t = Date.now(); await until(() => second.exitCode !== null, 15000); await sleep(500)
   console.log('A14: second copy exit', second.exitCode, 'after', Date.now() - t, 'ms; window', hidden, '->', await a.evalJs('document.visibilityState'), '|', procs())
   await a.quit(); await sleep(1500); console.log('after quit:', procs()); fake.close()

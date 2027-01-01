@@ -48,7 +48,7 @@ export function LicenseScreen({ license, onClose, onActivated }: LicenseScreenPr
         {onClose ? "Enter your key" : "Your trial has ended"}
       </h2>
       <p className="mb-4">
-        {onClose ? "To keep using Interview Assistant after the trial" : "To keep using Interview Assistant"}, send this PC
+        {onClose ? "To keep using Uttarvani after the trial" : "To keep using Uttarvani"}, send this PC
         code to the person who gave you the app. You get a key that works on this PC only.
       </p>
       <p className="font-medium">Your PC code</p>

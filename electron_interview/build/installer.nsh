@@ -30,7 +30,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
 !define MODEL_MANIFEST "$PROFILE\.ollama\models\manifests\registry.ollama.ai\library\granite4.2\3b"
 
 !macro customWelcomePage
-  !define MUI_WELCOMEPAGE_TEXT "This installs Interview Assistant and everything it needs, for your Windows user only.$\r$\n$\r$\nThe answer model (2.2 GB) is downloaded during the installation, so please stay connected to the internet. This can take from a few minutes to an hour, depending on your connection. If you skip it, the app downloads the model when you start it.$\r$\n$\r$\nAt the end, speech recognition and answers are tested on this PC."
+  !define MUI_WELCOMEPAGE_TEXT "This installs Uttarvani and everything it needs, for your Windows user only.$\r$\n$\r$\nThe answer model (2.2 GB) is downloaded during the installation, so please stay connected to the internet. This can take from a few minutes to an hour, depending on your connection. If you skip it, the app downloads the model when you start it.$\r$\n$\r$\nAt the end, speech recognition and answers are tested on this PC."
   !insertmacro MUI_PAGE_WELCOME
 !macroend
 
@@ -42,7 +42,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
 
 !macro customInit
   ${IfNot} ${AtLeastWin10}
-    MessageBox MB_OK|MB_ICONSTOP "Interview Assistant needs Windows 10 or 11." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Uttarvani needs Windows 10 or 11." /SD IDOK
     SetErrorLevel 1
     Quit
   ${EndIf}
@@ -53,7 +53,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
   StrCpy $R1 $PROFILE 3
   ${DriveSpace} "$R1" "/D=F /S=G" $R2
   ${If} $R2 < $R0
-    MessageBox MB_OK|MB_ICONSTOP "Interview Assistant needs $R0 GB of free space on drive $R1, but only $R2 GB is free. Free some space and run the setup again." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Uttarvani needs $R0 GB of free space on drive $R1, but only $R2 GB is free. Free some space and run the setup again." /SD IDOK
     SetErrorLevel 1
     Quit
   ${EndIf}
@@ -77,7 +77,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
     !insertmacro MUI_HEADER_TEXT "Groq API key (optional)" "For faster cloud answers. You can leave this empty."
     nsDialogs::Create 1018
     Pop $0
-    ${NSD_CreateLabel} 0 0 100% 44u "Interview Assistant answers on this PC and needs no key. With a Groq key you can also switch to Groq in the app. Questions are then sent to Groq, together with what you wrote about yourself and your projects."
+    ${NSD_CreateLabel} 0 0 100% 44u "Uttarvani answers on this PC and needs no key. With a Groq key you can also switch to Groq in the app. Questions are then sent to Groq, together with what you wrote about yourself and your projects."
     Pop $0
     ${NSD_CreateLabel} 0 50u 100% 10u "Groq API &key:"
     Pop $0
@@ -152,7 +152,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
   Function runAppSetup
     StrCpy $setupStatus "$PLUGINSDIR\setup-status.txt"
     SetDetailsPrint textonly
-    DetailPrint "Preparing Interview Assistant..."
+    DetailPrint "Preparing Uttarvani..."
     FindWindow $R6 "#32770" "" $HWNDPARENT
     GetDlgItem $R6 $R6 1004
     SendMessage $R6 0x402 0 0 ; PBM_SETPOS: restart the bar for the download
@@ -201,7 +201,7 @@ Var pid ; used by _CHECK_APP_RUNNING, which declares it only without this hook
     ${If} $R1 <> 0
     ${AndIf} $R1 <> 3 ; the user skipped the download
       ${If} $R4 == ""
-        StrCpy $R4 "The final test of Interview Assistant could not run. An antivirus program may be blocking it."
+        StrCpy $R4 "The final test of Uttarvani could not run. An antivirus program may be blocking it."
       ${EndIf}
       ${If} $setupLog != ""
         StrCpy $R4 "$R4$\r$\n$\r$\nDetails: $setupLog"

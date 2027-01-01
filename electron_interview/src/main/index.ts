@@ -592,7 +592,7 @@ app.disableHardwareAcceleration();
 function logPcDetails(): void {
   const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
   const disk = statfsSync(homedir());
-  console.log(`[setup] Interview Assistant ${app.getVersion()} on ${version()} ${process.getSystemVersion()}`);
+  console.log(`[setup] Uttarvani ${app.getVersion()} on ${version()} ${process.getSystemVersion()}`);
   console.log(`[setup] ${cpus()[0]?.model}, ${gb(totalmem())} RAM, ${gb(disk.bavail * disk.bsize)} disk space free`);
   try {
     const query = "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + ', driver ' + $_.DriverVersion }";
@@ -657,7 +657,7 @@ async function setUp(): Promise<void> {
     report,
   });
   if (!keySaved && code !== SETUP_FAILED) {
-    report("The Groq key could not be saved. Interview Assistant works without it. To try again, run this setup again.");
+    report("The Groq key could not be saved. Uttarvani works without it. To try again, run this setup again.");
     code = SETUP_FAILED;
   }
   console.log("[setup] finished with code", code);

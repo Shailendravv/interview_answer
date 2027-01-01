@@ -1,4 +1,4 @@
-# Real-Time AI Interview Assistant
+# Uttarvani: Real-Time AI Interview Assistant
 
 An Electron-based desktop application that provides real-time AI-powered answers during technical interviews. Uses local speech-to-text, a local router model for instant classification, and a configurable fallback chain of free-tier cloud LLM providers for generation.
 
@@ -8,7 +8,7 @@ An Electron-based desktop application that provides real-time AI-powered answers
 
 ## Install (Windows)
 
-1. Run `Interview Assistant Setup <version>.exe`.
+1. Run `Uttarvani Setup <version>.exe`.
 2. Click **Next**. If you want to use Groq in the app, paste your [Groq API key](https://console.groq.com/keys); otherwise leave the field empty. The wizard checks the key with Groq.
 3. Click **Install** and stay connected to the internet. The wizard installs the app, downloads the answer model (`granite4.2:3b`, 2.2 GB), and tests speech recognition and one answer. **Skip download** leaves the model to the first start of the app.
 4. Click **Finish** to start the app.
@@ -28,7 +28,7 @@ Nothing else has to be installed: the speech engine, its model, Ollama and their
 | Anything else | Look at `%APPDATA%\interview-assistant\logs\install.log`; the app itself writes `main.log` next to it. |
 
 - Silent install: add `/S`. The exit code is 0 (all tests passed), 1 (something is missing) or 2 (works, but slowly).
-- To repeat the download and the tests, run `"Interview Assistant.exe" --setup`.
+- To repeat the download and the tests, run `"Uttarvani.exe" --setup`.
 - Uninstalling keeps the answer model in `%USERPROFILE%\.ollama\models`, because an installed Ollama shares that folder.
 
 ### Trial and keys

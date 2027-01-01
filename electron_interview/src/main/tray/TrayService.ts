@@ -24,7 +24,7 @@ export class TrayService {
   private createTray(): void {
     const icon = getTrayIcon();
     this.tray = new Tray(icon);
-    this.tray.setToolTip("Interview Assistant");
+    this.tray.setToolTip("Uttarvani");
     this.updateMenu();
     this.tray.on("click", () => this.toggleVisibility());
   }
@@ -36,8 +36,8 @@ export class TrayService {
     const contextMenu = Menu.buildFromTemplate([
       {
         label: isVisible
-          ? "Hide Interview Assistant"
-          : "Show Interview Assistant",
+          ? "Hide Uttarvani"
+          : "Show Uttarvani",
         click: () => this.toggleVisibility(),
       },
       {
